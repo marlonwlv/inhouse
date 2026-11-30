@@ -208,12 +208,12 @@ h1, h2, h3 { letter-spacing: -0.02em; }
 }
 .update-banner .ub-go:hover { background: var(--brand-ink); border-color: var(--brand-ink); filter: brightness(.93); }
 .update-banner .ub-go:focus-visible { outline: 3px solid var(--brand-ink); outline-offset: 2px; }
-.update-banner .ub-later { color: var(--brand-ink); opacity: .8; font-size: 14px; }
-.update-banner .ub-later:hover { background: color-mix(in srgb, var(--brand-ink) 14%, transparent); color: var(--brand-ink); opacity: 1; }
+.update-banner .btn.ub-later { color: var(--brand-ink); opacity: .85; font-size: 14px; text-decoration: underline; text-underline-offset: 3px; }
+.update-banner .btn.ub-later:hover { background: color-mix(in srgb, var(--brand-ink) 14%, transparent); color: var(--brand-ink); opacity: 1; }
 .update-banner.falha { background: var(--danger-soft); color: var(--ink); border-bottom: 1px solid var(--danger-line); }
 .update-banner.falha .ub-ico { background: var(--danger); color: #fff; }
 .update-banner.falha .ub-go { background: var(--brand); color: var(--brand-ink); border-color: var(--brand); }
-.update-banner.falha .ub-later { color: var(--muted); }
+.update-banner.falha .btn.ub-later { color: var(--muted); }
 @keyframes ub-entra { from { transform: translateY(-6px); opacity: 0; } to { transform: none; opacity: 1; } }
 @media (max-width: 760px) {
   .update-banner { flex-wrap: wrap; }
