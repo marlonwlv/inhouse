@@ -33,3 +33,22 @@ describe("CSS vs atributo hidden", () => {
     }
   });
 });
+
+describe("faixa de versão nova", () => {
+  const root = join(import.meta.dirname, "..");
+  const html = readFileSync(join(root, "public", "index.html"), "utf8");
+  const js = readFileSync(join(root, "public", "app.js"), "utf8");
+
+  it("existe em todas as telas (fora do #app, logo abaixo da barra)", () => {
+    expect(html).toMatch(/<\/header>\s*(<!--[^>]*-->\s*)?<div id="update-banner"[^>]*hidden/);
+  });
+
+  it("fala a língua de quem não é técnico, com Atualizar agora e Depois", () => {
+    expect(js).toContain("Tem uma versão nova do InHouse com correções.");
+    expect(js).toContain("Clique para atualizar — leva menos de 1 minuto.");
+    expect(js).toContain(">Atualizar agora<");
+    expect(js).toContain(">Depois<");
+    expect(js).toContain("Pronto! InHouse atualizado.");
+    expect(js).not.toMatch(/git pull/);
+  });
+});

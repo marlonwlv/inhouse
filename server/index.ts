@@ -17,7 +17,7 @@ import { killBackgroundInstalls } from "./services/projects.js";
 import { stopAllPreviews } from "./services/preview.js";
 import { setPreviewInfo } from "./services/previewState.js";
 import { killInstallsDeEspaco } from "./services/worktrees.js";
-import { checarUpdate } from "./services/update.js";
+import { checarUpdate, configurarUpdate, lerResultadoAtualizacao } from "./services/update.js";
 import { iniciarSondagemRevisoes } from "./workflow/machine.js";
 import { backfillSeVazio } from "./eval/coleta.js";
 import { listProjects, listTasks, load } from "./store.js";
@@ -113,7 +113,7 @@ const claudeTimer = setInterval(() => void verificarClaude(), 30_000);
 claudeTimer.unref();
 void verificarClaude();
 
-// Aviso de versão nova do próprio Inhouse: checa no boot e a cada 3h; avisa a UI
+// Aviso de versão nova do próprio Inhouse: checa no boot e a cada 1h; avisa a UI
 // por SSE quando muda. Degrada em silêncio se não for clone git / estiver offline.
 let ultimoUpdateJson = "";
 async function verificarUpdate(): Promise<void> {
@@ -128,12 +128,18 @@ async function verificarUpdate(): Promise<void> {
     // ignora — a próxima checagem tenta de novo
   }
 }
-const updateTimer = setInterval(() => void verificarUpdate(), 3 * 60 * 60 * 1000);
+// Resultado da última atualização (o supervisor avisa se precisou voltar a versão).
+lerResultadoAtualizacao();
+configurarUpdate({
+  tarefasRodando: () => listTasks().filter((t) => t.status === "rodando").map((t) => t.title),
+  reiniciar: (codigo) => shutdown("atualização", codigo),
+});
+const updateTimer = setInterval(() => void verificarUpdate(), 60 * 60 * 1000);
 updateTimer.unref();
 void verificarUpdate();
 
 let encerrando = false;
-function shutdown(sinal: string): void {
+function shutdown(sinal: string, codigo = 0): void {
   if (encerrando) return;
   encerrando = true;
   console.log(`\nEncerrando o Inhouse (${sinal})…`);
@@ -148,7 +154,7 @@ function shutdown(sinal: string): void {
   server.close();
   server6.close();
   // Respiro curto para o abort do SDK/preview terminar de matar os filhos antes do exit.
-  setTimeout(() => process.exit(0), 400);
+  setTimeout(() => process.exit(codigo), 400);
 }
 process.on("SIGINT", () => shutdown("SIGINT"));
 process.on("SIGTERM", () => shutdown("SIGTERM"));

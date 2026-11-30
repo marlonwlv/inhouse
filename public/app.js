@@ -85,6 +85,7 @@ const state = {
   permissions: [],
   claude: { ok: false },
   update: { suportado: false, disponivel: false, atras: 0 }, // aviso de versão nova
+  atualizando: null, // { fase, instalarDeps, mensagem, codigo } enquanto atualiza o próprio InHouse
   online: true,
   loaded: false, // já recebemos /api/state ao menos uma vez
   progress: {}, // name -> { projectId?, message, pct? }
@@ -273,7 +274,8 @@ function setOnline(ok) {
   if (state.online === ok) return;
   state.online = ok;
   const banner = $("#offline-banner");
-  if (banner) banner.hidden = ok;
+  // Reiniciando para atualizar: a janela de progresso já explica; sem susto.
+  if (banner) banner.hidden = ok || !!state.atualizando;
   if (ok) fetchState();
 }
 
@@ -1278,20 +1280,287 @@ function renderClaudeChip() {
   }
 }
 
-// Pílula "versão nova" no cabeçalho — só aparece quando há update disponível.
+// ---------- Versão nova: faixa no topo + atualizar sozinho ----------
+// Quem usa o InHouse não é técnico: a pílula discreta passava despercebida.
+// A faixa aparece em todas as telas; "Depois" esconde por 4 h (a pílula fica
+// como lembrete). "Atualizar agora" baixa, reinicia o servidor (o supervisor do
+// `npm start` sobe a versão nova) e a página recarrega sozinha.
+const UPD_ADIADO_KEY = "inhouse.update.adiadoAte";
+const UPD_ESPERA_KEY = "inhouse.update.esperando";
+const UPD_PRONTO_KEY = "inhouse.update.pronto";
+const UPD_ADIAR_MS = 4 * 60 * 60 * 1000;
+
+function updateAdiado() {
+  const ate = Number(localStorage.getItem(UPD_ADIADO_KEY) || 0);
+  return ate > Date.now();
+}
+
+// Pílula "versão nova" no cabeçalho — lembrete quando a faixa foi adiada.
 function renderUpdatePill() {
   const el = $("#update-pill");
   if (!el) return;
   const u = state.update;
-  if (u && u.disponivel && !state.busy.update) {
-    el.hidden = false;
-    el.innerHTML = `<span class="dot"></span> Versão nova · Atualizar`;
-  } else if (state.busy.update) {
+  if (state.atualizando) {
     el.hidden = false;
     el.innerHTML = `<span class="spinner"></span> Atualizando…`;
+  } else if (u && u.disponivel && updateAdiado()) {
+    el.hidden = false;
+    el.innerHTML = `<span class="dot"></span> Versão nova · Atualizar`;
   } else {
     el.hidden = true;
   }
+  renderUpdateBanner();
+}
+
+const ICO_UPDATE = `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>`;
+
+function renderUpdateBanner() {
+  const el = $("#update-banner");
+  if (!el) return;
+  const u = state.update || {};
+  let html = "";
+  if (state.atualizando) {
+    html = "";
+  } else if (u.falha) {
+    el.className = "update-banner falha";
+    html = `<span class="ub-ico">!</span>
+      <div class="ub-txt"><b>A atualização não deu certo.</b> ${esc(u.falha)}</div>
+      <div class="ub-acts">
+        ${u.disponivel ? `<button type="button" class="btn ub-go" data-act="update-tentar">Tentar de novo</button>` : ""}
+        <button type="button" class="btn ghost ub-later" data-act="update-fechar-falha">Fechar</button>
+      </div>`;
+  } else if (u.disponivel && !updateAdiado()) {
+    el.className = "update-banner";
+    html = `<span class="ub-ico">${ICO_UPDATE}</span>
+      <div class="ub-txt"><b>Tem uma versão nova do InHouse com correções.</b> Clique para atualizar — leva menos de 1 minuto.</div>
+      <div class="ub-acts">
+        <button type="button" class="btn ub-go" data-act="aplicar-update">Atualizar agora</button>
+        <button type="button" class="btn ghost ub-later" data-act="update-depois" title="Esconde este aviso por 4 horas">Depois</button>
+      </div>`;
+  }
+  if (!html) {
+    el.hidden = true;
+    el.innerHTML = "";
+    return;
+  }
+  // Só reescreve quando muda (render() roda a cada evento; não piscar o foco).
+  if (el.dataset.html !== html) {
+    el.innerHTML = html;
+    el.dataset.html = html;
+  }
+  el.hidden = false;
+}
+
+/* Janela de progresso (modal; não fecha no Esc enquanto está trabalhando). */
+const UPD_PASSOS = [
+  ["baixando", "Baixando a versão nova"],
+  ["instalando", "Instalando as peças novas"],
+  ["reiniciando", "Reiniciando o InHouse"],
+];
+function renderUpdateDialog() {
+  let dlg = $("#update-dialog");
+  const a = state.atualizando;
+  if (!a) {
+    if (dlg?.open) dlg.close();
+    dlg?.remove();
+    return;
+  }
+  if (!dlg) {
+    dlg = document.createElement("dialog");
+    dlg.id = "update-dialog";
+    dlg.className = "update-dialog";
+    dlg.addEventListener("cancel", (e) => {
+      // Esc só fecha quando não há nada rodando.
+      if (["baixando", "instalando", "reiniciando", "demorando"].includes(state.atualizando?.fase)) e.preventDefault();
+      else { e.preventDefault(); fecharAtualizacao(); }
+    });
+    document.body.appendChild(dlg);
+  }
+  const passos = UPD_PASSOS.filter(([k]) => k !== "instalando" || a.instalarDeps);
+  const ordem = passos.map(([k]) => k);
+  const atual = a.fase === "demorando" ? ordem[ordem.length - 1] : a.fase;
+  const idx = ordem.indexOf(atual);
+  const lista = `<ol class="ud-passos">${passos
+    .map(([k, txt], i) => {
+      const st = idx < 0 ? "" : i < idx ? "feito" : i === idx ? "agora" : "";
+      const ico = st === "feito" ? "✓" : st === "agora" ? `<span class="spinner"></span>` : "";
+      return `<li class="${st}"><span class="ud-ico">${ico}</span>${esc(txt)}</li>`;
+    })
+    .join("")}</ol>`;
+  let corpo = "";
+  if (a.fase === "erro") {
+    const tarefa = a.codigo === "tarefa_rodando";
+    corpo = `<div class="ud-head ${tarefa ? "" : "ruim"}"><span class="ud-big">${tarefa ? "⏳" : "!"}</span>
+        <h3>${tarefa ? "Espere a tarefa terminar" : "Não deu para atualizar"}</h3></div>
+      <p>${esc(a.mensagem || "Algo deu errado.")}</p>
+      ${tarefa ? "" : `<p class="ud-calma">Seu InHouse continua funcionando na versão de antes.</p>`}
+      <div class="dlg-acts">
+        <button type="button" class="btn ghost" data-act="update-fechar">Fechar</button>
+        ${a.codigo === "pasta_mexida" || a.codigo === "sem_suporte" ? "" : `<button type="button" class="btn primary" data-act="update-tentar">Tentar de novo</button>`}
+      </div>`;
+  } else if (a.fase === "manual") {
+    corpo = `<div class="ud-head"><span class="ud-big">✓</span><h3>Versão nova baixada</h3></div>
+      <p>Falta só um passo para começar a usar:</p>
+      <ol class="ud-manual">
+        <li>Feche a <b>janela preta</b> do InHouse (é a janela do Terminal que fica aberta enquanto você usa).</li>
+        <li>Abra o InHouse de novo com <b>dois cliques no ícone</b>, como você sempre faz.</li>
+      </ol>
+      <p class="ud-calma">Da próxima vez, o InHouse se atualiza e reinicia sozinho.</p>
+      <div class="dlg-acts"><button type="button" class="btn primary" data-act="update-fechar">Entendi</button></div>`;
+  } else {
+    const demorando = a.fase === "demorando";
+    corpo = `<div class="ud-head"><span class="ud-big">${ICO_UPDATE}</span><h3>Atualizando o InHouse</h3></div>
+      ${lista}
+      <p class="ud-calma">${
+        demorando
+          ? "Está demorando mais que o normal. Olhe a <b>janela preta</b> do InHouse: se ela fechou, abra o InHouse de novo pelo ícone. Se ela ainda mostra mensagens, espere mais um pouco."
+          : a.instalarDeps
+            ? "Pode levar até 2 minutos. <b>Não feche esta página nem a janela preta do InHouse.</b> A página volta sozinha quando terminar."
+            : "Leva menos de 1 minuto. <b>Não feche esta página nem a janela preta do InHouse.</b> A página volta sozinha quando terminar."
+      }</p>`;
+  }
+  if (dlg.dataset.html !== corpo) {
+    dlg.innerHTML = corpo;
+    dlg.dataset.html = corpo;
+  }
+  if (!dlg.open) dlg.showModal();
+}
+
+function mostrarAtualizacaoPronta() {
+  const dlg = document.createElement("dialog");
+  dlg.className = "update-dialog";
+  dlg.innerHTML = `<div class="ud-head bom"><span class="ud-big">✓</span><h3>Pronto! InHouse atualizado.</h3></div>
+    <p>Você já está usando a versão nova, com as correções mais recentes. Suas tarefas e projetos continuam todos aqui.</p>
+    <div class="dlg-acts"><button type="button" class="btn primary" autofocus>Continuar</button></div>`;
+  dlg.querySelector("button").addEventListener("click", () => dlg.close());
+  dlg.addEventListener("close", () => dlg.remove());
+  document.body.appendChild(dlg);
+  dlg.showModal();
+}
+
+function fecharAtualizacao() {
+  state.atualizando = null;
+  sessionStorage.removeItem(UPD_ESPERA_KEY);
+  renderUpdateDialog();
+  renderUpdatePill();
+}
+
+function setFaseAtualizacao(patch) {
+  state.atualizando = { ...(state.atualizando || {}), ...patch };
+  renderUpdateDialog();
+  renderUpdatePill();
+}
+
+async function postSilencioso(path) {
+  try {
+    const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    return await r.json();
+  } catch {
+    return null;
+  }
+}
+
+async function atualizarAgora() {
+  if (state.atualizando && state.atualizando.fase !== "erro") return;
+  if (state.update?.falha) await postSilencioso("/api/update/limpar-falha");
+  state.update = { ...state.update, falha: undefined };
+  setFaseAtualizacao({ fase: "baixando", instalarDeps: false, mensagem: "", codigo: undefined });
+  const r = await postSilencioso("/api/update");
+  if (!r) {
+    setFaseAtualizacao({ fase: "erro", mensagem: "O InHouse não respondeu. Confira se a janela preta do InHouse está aberta e tente de novo." });
+    return;
+  }
+  if (!r.ok) {
+    setFaseAtualizacao({ fase: "erro", mensagem: r.mensagem, codigo: r.codigo });
+    return;
+  }
+  if (!r.reiniciar) {
+    state.update = { ...state.update, disponivel: false };
+    setFaseAtualizacao({ fase: "manual" });
+    return;
+  }
+  const espera = { versaoAntes: r.versaoAntes, instalarDeps: !!r.instalarDeps, inicio: Date.now() };
+  sessionStorage.setItem(UPD_ESPERA_KEY, JSON.stringify(espera));
+  setFaseAtualizacao({ fase: r.instalarDeps ? "instalando" : "reiniciando", instalarDeps: !!r.instalarDeps });
+  esperarVoltar(espera);
+}
+
+/**
+ * Espera o servidor reiniciar: primeiro ele cai (ou já volta com outra versão),
+ * depois responde de novo. Versão diferente = deu certo → recarrega a página
+ * (UI nova) e mostra "Pronto!". Mesma versão + falha = voltou para a de antes.
+ */
+async function esperarVoltar(espera) {
+  let caiu = false;
+  let mesmaVersaoSemFalha = 0;
+  const limiteMs = espera.instalarDeps ? 10 * 60_000 : 3 * 60_000;
+  for (;;) {
+    await new Promise((r) => setTimeout(r, 1500));
+    if (!state.atualizando) return; // fechado
+    if (Date.now() - espera.inicio > limiteMs && state.atualizando.fase !== "demorando") {
+      setFaseAtualizacao({ fase: "demorando" });
+    }
+    let s = null;
+    try {
+      const res = await fetch("/api/state", { cache: "no-store", signal: AbortSignal.timeout(4000) });
+      if (res.ok) s = await res.json();
+    } catch {
+      s = null;
+    }
+    if (!s) {
+      caiu = true;
+      continue;
+    }
+    const u = s.update || {};
+    if (u.versao && espera.versaoAntes && u.versao !== espera.versaoAntes) {
+      sessionStorage.removeItem(UPD_ESPERA_KEY);
+      sessionStorage.setItem(UPD_PRONTO_KEY, "1");
+      location.reload();
+      return;
+    }
+    if (!caiu) continue; // ainda é o servidor antigo, prestes a sair
+    if (u.falha) {
+      state.update = u;
+      setFaseAtualizacao({ fase: "erro", mensagem: u.falha });
+      postSilencioso("/api/update/limpar-falha");
+      sessionStorage.removeItem(UPD_ESPERA_KEY);
+      return;
+    }
+    // Voltou na mesma versão sem aviso: espera um pouco (o boot ainda pode estar
+    // terminando a checagem) antes de dizer que não deu.
+    if (u.versao && ++mesmaVersaoSemFalha >= 4) {
+      setFaseAtualizacao({ fase: "erro", mensagem: "O InHouse reiniciou, mas continua na versão de antes." });
+      sessionStorage.removeItem(UPD_ESPERA_KEY);
+      return;
+    }
+  }
+}
+
+/** Ao abrir a página: retoma uma espera (recarregou no meio) ou mostra o "Pronto!". */
+function iniciarAvisoDeVersao() {
+  if (sessionStorage.getItem(UPD_PRONTO_KEY)) {
+    sessionStorage.removeItem(UPD_PRONTO_KEY);
+    mostrarAtualizacaoPronta();
+  } else {
+    try {
+      const espera = JSON.parse(sessionStorage.getItem(UPD_ESPERA_KEY) || "null");
+      if (espera && Date.now() - espera.inicio < 15 * 60_000) {
+        setFaseAtualizacao({ fase: espera.instalarDeps ? "instalando" : "reiniciando", instalarDeps: espera.instalarDeps });
+        esperarVoltar(espera);
+        return;
+      }
+    } catch { /* ignora */ }
+    sessionStorage.removeItem(UPD_ESPERA_KEY);
+  }
+  // Checa ao abrir (o servidor também checa a cada 1 h e avisa por SSE).
+  postSilencioso("/api/update/checar").then((u) => {
+    if (u && typeof u.disponivel === "boolean") {
+      state.update = u;
+      renderUpdatePill();
+    }
+  });
+  // A faixa adiada volta sozinha quando passam as 4 h, mesmo sem evento.
+  setInterval(renderUpdatePill, 60_000);
 }
 
 
@@ -3358,26 +3627,18 @@ const actions = {
     const t = await api(`/api/projects/${encodeURIComponent(pid)}/prepare`, {});
     if (t?.id) location.hash = `#/tarefa/${t.id}`; // acompanha no editor
   },
-  "aplicar-update": async () => {
-    if (state.busy.update) return;
-    const ok = await confirmar({
-      titulo: "Atualizar o Inhouse?",
-      corpo: "Vou baixar a versão nova (git pull). Depois é só fechar e abrir o Inhouse de novo pra aplicar. Suas tarefas e dados não são afetados.",
-      textoConfirmar: "Atualizar",
-    });
-    if (!ok) return;
-    state.busy.update = true;
+  "aplicar-update": () => atualizarAgora(),
+  "update-tentar": () => atualizarAgora(),
+  "update-fechar": () => fecharAtualizacao(),
+  "update-depois": () => {
+    localStorage.setItem(UPD_ADIADO_KEY, String(Date.now() + UPD_ADIAR_MS));
     renderUpdatePill();
-    const r = await api("/api/update", {});
-    state.busy.update = false;
-    if (r?.ok) {
-      state.update = { ...state.update, disponivel: false };
-      renderUpdatePill();
-      await confirmar({ titulo: "Atualizado!", corpo: r.mensagem, textoConfirmar: "Entendi" });
-    } else {
-      renderUpdatePill();
-      if (r) toast(r.mensagem);
-    }
+    toast("Tudo bem. Lembro de novo daqui a 4 horas — ou clique em “Versão nova” lá em cima.");
+  },
+  "update-fechar-falha": async () => {
+    state.update = { ...state.update, falha: undefined };
+    renderUpdatePill();
+    await postSilencioso("/api/update/limpar-falha");
   },
   "theme-toggle": () => {
     const atual = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
@@ -3972,3 +4233,4 @@ connectSSE();
 fetchState();
 fetchSetup();
 render();
+iniciarAvisoDeVersao();
