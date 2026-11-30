@@ -291,6 +291,26 @@ export interface UpdateInfo {
   /** Quantos commits atrás do origin. */
   atras: number;
   checadoEm?: string;
+  /** Commit em que o InHouse está rodando (curto) — a UI compara antes/depois do reinício. */
+  versao?: string;
+  /** Rodando sob o supervisor do `npm start`: dá para reiniciar sozinho depois de atualizar. */
+  reiniciaSozinho?: boolean;
+  /** A última atualização não deu certo e voltamos para a versão de antes (texto leigo). */
+  falha?: string;
+}
+
+/** Resposta do POST /api/update. */
+export interface AplicarUpdateResult {
+  ok: boolean;
+  mensagem: string;
+  /** Motivo da recusa/falha, para a UI escolher o texto e os botões. */
+  codigo?: "sem_suporte" | "tarefa_rodando" | "pasta_mexida" | "falha_download";
+  /** O servidor vai sair agora e o supervisor sobe a versão nova. */
+  reiniciar?: boolean;
+  /** As dependências mudaram: o reinício inclui um npm install (demora mais). */
+  instalarDeps?: boolean;
+  /** Commit de antes (curto). */
+  versaoAntes?: string;
 }
 
 // ---------- Preparação do computador (#/preparar, /api/setup/*) ----------
@@ -375,6 +395,9 @@ export type ServerEvent =
 // ---------- API REST ----------
 // GET  /api/state                       -> { projects, tasks, permissions, claude: {ok, version} }
 // GET  /api/events                      -> SSE de ServerEvent
+// POST /api/update                      -> AplicarUpdateResult (com reiniciar: o servidor sai com 75 e o supervisor sobe a versão nova)
+// POST /api/update/checar               -> UpdateInfo (checa no máximo a cada 5 min)
+// POST /api/update/limpar-falha         -> UpdateInfo
 // POST /api/projects/clone              { url } -> CloneJob (202; roda em segundo plano, progresso via project_progress)
 // GET  /api/projects/clone/:id          -> CloneJob (fim via clone_status também)
 // POST /api/projects/from-template     { name, template: "app-starter" } -> Project

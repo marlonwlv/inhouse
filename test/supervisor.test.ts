@@ -1,0 +1,167 @@
+/**
+ * Supervisor do `npm start` (scripts/iniciar.mjs) de ponta a ponta, com processos
+ * e repositório git de verdade: o "servidor" e o "npm" são scripts fingidos que
+ * seguem um roteiro. Cobre: reiniciar no código 75, encerrar com outro código,
+ * instalar dependências só quando o package-lock mudou, e voltar para a versão de
+ * antes quando o npm install falha ou quando a versão nova cai logo ao abrir.
+ */
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+const SUPERVISOR = join(import.meta.dirname, "..", "scripts", "iniciar.mjs");
+
+// Servidor fingido: a cada subida lê o próximo passo do roteiro, anota no log a
+// versão em que está (versao.txt) e sai com o código do passo. "atualizar" imita
+// o servidor de verdade: move o HEAD (como o git pull) e grava o marcador.
+const FILHO = `
+import { readFileSync, writeFileSync, appendFileSync, existsSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { join } from "node:path";
+const raiz = process.cwd();
+const bin = process.env.TESTE_BIN;
+const nFile = join(bin, "n");
+const n = existsSync(nFile) ? Number(readFileSync(nFile, "utf8")) : 0;
+writeFileSync(nFile, String(n + 1));
+const roteiro = JSON.parse(readFileSync(join(bin, "roteiro.json"), "utf8"));
+const passo = roteiro[n] ?? { codigo: 0 };
+const versao = readFileSync(join(raiz, "versao.txt"), "utf8").trim();
+appendFileSync(join(bin, "log"), "servidor " + versao + " sup=" + process.env.INHOUSE_SUPERVISOR + "\\n");
+if (passo.atualizar) {
+  const anterior = spawnSync("git", ["rev-parse", "HEAD"], { cwd: raiz, encoding: "utf8" }).stdout.trim();
+  spawnSync("git", ["reset", "--hard", passo.atualizar], { cwd: raiz });
+  writeFileSync(join(raiz, ".inhouse-update.json"), JSON.stringify({ anterior }));
+}
+process.exit(passo.codigo);
+`;
+
+const NPM = `
+import { appendFileSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+const bin = process.env.TESTE_BIN;
+appendFileSync(join(bin, "log"), "npm\\n");
+process.exit(Number(readFileSync(join(bin, "npm-codigo"), "utf8")));
+`;
+
+let base: string;
+let raiz: string;
+let bin: string;
+
+const git = (...args: string[]) =>
+  spawnSync("git", args, { cwd: raiz, encoding: "utf8" }).stdout.trim();
+
+function marca(): string {
+  const lock = readFileSync(join(raiz, "package-lock.json"));
+  return createHash("sha256").update(lock).digest("hex") + "-" + process.versions.node.split(".")[0];
+}
+
+function commit(versao: string, lock: string): string {
+  writeFileSync(join(raiz, "versao.txt"), versao + "\n");
+  writeFileSync(join(raiz, "package-lock.json"), lock);
+  git("add", "-A");
+  git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", versao);
+  return git("rev-parse", "HEAD");
+}
+
+function rodar(roteiro: unknown[], npmCodigo = 0) {
+  writeFileSync(join(bin, "roteiro.json"), JSON.stringify(roteiro));
+  writeFileSync(join(bin, "npm-codigo"), String(npmCodigo));
+  const r = spawnSync(process.execPath, [SUPERVISOR], {
+    encoding: "utf8",
+    timeout: 60_000,
+    env: {
+      ...process.env,
+      INHOUSE_RAIZ: raiz,
+      TESTE_BIN: bin,
+      INHOUSE_SUPERVISOR_FILHO: JSON.stringify([process.execPath, join(bin, "filho.mjs")]),
+      INHOUSE_SUPERVISOR_NPM: JSON.stringify([process.execPath, join(bin, "npm.mjs")]),
+      INHOUSE_SUPERVISOR_JANELA_MS: "20000",
+    },
+  });
+  const log = existsSync(join(bin, "log")) ? readFileSync(join(bin, "log"), "utf8").trim().split(/\r?\n/) : [];
+  return { codigo: r.status, log, saida: r.stdout + r.stderr };
+}
+
+const marcador = () => {
+  const p = join(raiz, ".inhouse-update.json");
+  return existsSync(p) ? JSON.parse(readFileSync(p, "utf8")) : null;
+};
+
+let v1: string;
+let v2: string; // mesma lista de dependências
+let v3: string; // package-lock diferente
+
+beforeEach(() => {
+  base = mkdtempSync(join(tmpdir(), "inhouse-sup-"));
+  raiz = join(base, "inhouse");
+  bin = join(base, "bin");
+  mkdirSync(raiz);
+  mkdirSync(bin);
+  writeFileSync(join(bin, "filho.mjs"), FILHO);
+  writeFileSync(join(bin, "npm.mjs"), NPM);
+  git("init", "-q");
+  writeFileSync(join(raiz, "package.json"), '{"name":"x"}');
+  writeFileSync(join(raiz, ".gitignore"), "node_modules/\n.inhouse-update.json\n");
+  v1 = commit("v1", '{"lock":1}');
+  v2 = commit("v2", '{"lock":1}');
+  v3 = commit("v3", '{"lock":3}');
+  git("reset", "-q", "--hard", v1);
+  mkdirSync(join(raiz, "node_modules"));
+  writeFileSync(join(raiz, "node_modules", ".inhouse-deps"), marca());
+});
+
+afterEach(() => {
+  rmSync(base, { recursive: true, force: true });
+});
+
+describe("supervisor do npm start", () => {
+  it("encerra com o mesmo código do servidor (fechar a janela, erro) sem reiniciar", () => {
+    const r = rodar([{ codigo: 3 }]);
+    expect(r.codigo).toBe(3);
+    expect(r.log).toEqual(["servidor v1 sup=1"]);
+  });
+
+  it("código 75 → sobe o servidor de novo, na versão nova, sem npm se o lock não mudou", () => {
+    const r = rodar([{ codigo: 75, atualizar: v2 }, { codigo: 0 }]);
+    expect(r.codigo).toBe(0);
+    expect(r.log).toEqual(["servidor v1 sup=1", "servidor v2 sup=1"]);
+  });
+
+  it("package-lock mudou → instala com o servidor parado e grava a marca das dependências", () => {
+    const r = rodar([{ codigo: 75, atualizar: v3 }, { codigo: 0 }]);
+    expect(r.log).toEqual(["servidor v1 sup=1", "npm", "servidor v3 sup=1"]);
+    expect(readFileSync(join(raiz, "node_modules", ".inhouse-deps"), "utf8")).toBe(marca());
+    expect(marcador()).toMatchObject({ anterior: v1 }); // o servidor de verdade apaga no boot
+  });
+
+  it("npm install falhou → volta para a versão de antes e avisa o motivo", () => {
+    const r = rodar([{ codigo: 75, atualizar: v3 }, { codigo: 0 }], 1);
+    expect(r.log).toEqual(["servidor v1 sup=1", "npm", "servidor v1 sup=1"]);
+    expect(git("rev-parse", "HEAD")).toBe(v1);
+    expect(marcador()).toMatchObject({ anterior: v1, resultado: "voltou", motivo: "instalar" });
+  });
+
+  it("versão nova cai logo ao abrir → volta para a de antes e sobe de novo", () => {
+    const r = rodar([{ codigo: 75, atualizar: v2 }, { codigo: 1 }, { codigo: 0 }]);
+    expect(r.codigo).toBe(0);
+    expect(r.log).toEqual(["servidor v1 sup=1", "servidor v2 sup=1", "servidor v1 sup=1"]);
+    expect(git("rev-parse", "HEAD")).toBe(v1);
+    expect(marcador()).toMatchObject({ resultado: "voltou", motivo: "abrir" });
+  });
+
+  it("volta uma vez só: se a versão de antes também cair, encerra com o erro", () => {
+    const r = rodar([{ codigo: 75, atualizar: v2 }, { codigo: 1 }, { codigo: 2 }]);
+    expect(r.codigo).toBe(2);
+    expect(r.log).toHaveLength(3);
+  });
+
+  it("queda sem ter atualizado não mexe no código", () => {
+    const r = rodar([{ codigo: 1 }]);
+    expect(r.codigo).toBe(1);
+    expect(git("rev-parse", "HEAD")).toBe(v1);
+    expect(marcador()).toBeNull();
+  });
+});

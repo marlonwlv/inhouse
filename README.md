@@ -72,6 +72,13 @@ npm start
 # abra http://127.0.0.1:4400
 ```
 
+**Versão nova:** quando sai uma versão nova, aparece uma faixa no topo do InHouse com o botão
+**Atualizar agora**. Ele baixa a versão nova, instala as dependências se mudaram e reinicia
+sozinho — a página volta já atualizada. Se algo falhar, o InHouse volta para a versão de antes.
+Isso funciona porque o `npm start` roda um pequeno supervisor (`scripts/iniciar.mjs`) que
+sobe o servidor de novo; detalhes em
+[`docs/plans/features/atualizar-sozinho.md`](docs/plans/features/atualizar-sozinho.md).
+
 ## O que dá para fazer
 
 - **Abrir** um repositório do GitHub ou **criar** um app novo a partir do template embutido.
