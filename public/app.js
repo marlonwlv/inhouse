@@ -1393,7 +1393,7 @@ function renderUpdateDialog() {
     corpo = `<div class="ud-head ${tarefa ? "" : "ruim"}"><span class="ud-big">${tarefa ? "⏳" : "!"}</span>
         <h3>${tarefa ? "Espere a tarefa terminar" : "Não deu para atualizar"}</h3></div>
       <p>${esc(a.mensagem || "Algo deu errado.")}</p>
-      ${tarefa ? "" : `<p class="ud-calma">Seu InHouse continua funcionando na versão de antes.</p>`}
+      ${tarefa || a.voltou ? "" : `<p class="ud-calma">Seu InHouse continua funcionando na versão de antes.</p>`}
       <div class="dlg-acts">
         <button type="button" class="btn ghost" data-act="update-fechar">Fechar</button>
         ${a.codigo === "pasta_mexida" || a.codigo === "sem_suporte" ? "" : `<button type="button" class="btn primary" data-act="update-tentar">Tentar de novo</button>`}
@@ -1464,7 +1464,7 @@ async function atualizarAgora() {
   if (state.atualizando && state.atualizando.fase !== "erro") return;
   if (state.update?.falha) await postSilencioso("/api/update/limpar-falha");
   state.update = { ...state.update, falha: undefined };
-  setFaseAtualizacao({ fase: "baixando", instalarDeps: false, mensagem: "", codigo: undefined });
+  setFaseAtualizacao({ fase: "baixando", instalarDeps: false, mensagem: "", codigo: undefined, voltou: false });
   const r = await postSilencioso("/api/update");
   if (!r) {
     setFaseAtualizacao({ fase: "erro", mensagem: "O InHouse não respondeu. Confira se a janela preta do InHouse está aberta e tente de novo." });
@@ -1521,7 +1521,7 @@ async function esperarVoltar(espera) {
     if (!caiu) continue; // ainda é o servidor antigo, prestes a sair
     if (u.falha) {
       state.update = u;
-      setFaseAtualizacao({ fase: "erro", mensagem: u.falha });
+      setFaseAtualizacao({ fase: "erro", mensagem: u.falha, voltou: true });
       postSilencioso("/api/update/limpar-falha");
       sessionStorage.removeItem(UPD_ESPERA_KEY);
       return;
