@@ -345,6 +345,13 @@ export async function createFromTemplate(name: string, template: string): Promis
   return project;
 }
 
+/** O que está baixando/instalando agora (o "Atualizar agora" espera terminar). */
+export function trabalhosEmSegundoPlano(): string[] {
+  const r = [...baixando].map((n) => `baixando o projeto “${n}”`);
+  if (backgroundInstalls.size > 0) r.push("instalando as peças de um projeto");
+  return r;
+}
+
 /** Mata todos os npm installs em background (usado no shutdown — evita órfãos). */
 export function killBackgroundInstalls(): void {
   for (const child of backgroundInstalls) matarFilho(child, "SIGKILL");

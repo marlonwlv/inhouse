@@ -30,7 +30,7 @@ import {
   stopPreview,
   temPreviewConfigCommitada,
 } from "../services/preview.js";
-import { aplicarUpdate, ultimoUpdate } from "../services/update.js";
+import { agendarReinicio, aplicarUpdate, checarUpdateComFolga, limparFalha, ultimoUpdate } from "../services/update.js";
 import { slugify } from "../services/worktrees.js";
 import { tryGit } from "../services/proc.js";
 import {
@@ -51,7 +51,7 @@ import {
   setArquivado,
 } from "../services/projects.js";
 import * as store from "../store.js";
-import { registrarRotasSetup } from "../setup/rotas.js";
+import { guardaSetup, registrarRotasSetup } from "../setup/rotas.js";
 import { motorSetup } from "../setup/servico.js";
 import { applyAction, startPreparacao, startTask, steer } from "../workflow/machine.js";
 
@@ -222,11 +222,35 @@ export function buildRouter(): Router {
     }),
   );
 
-  // Atualizar o próprio Inhouse (git pull --ff-only); pede reiniciar depois.
+  // Atualizar baixa código e reinicia o servidor: mesma guarda das rotas de
+  // instalar (Host local, POST só JSON e Origin local — barra CSRF de outro site).
+  router.use("/api/update", guardaSetup());
+
+  // Atualizar o próprio Inhouse (git pull --ff-only) e, sob o supervisor do
+  // `npm start`, reiniciar sozinho logo depois de responder.
   router.post(
     "/api/update",
     h(async (_req, res) => {
-      res.json(await aplicarUpdate());
+      const r = await aplicarUpdate();
+      res.json(r);
+      if (r.reiniciar) agendarReinicio();
+    }),
+  );
+
+  // A página checa ao abrir (o servidor limita a uma checagem a cada 5 min).
+  router.post(
+    "/api/update/checar",
+    h(async (_req, res) => {
+      res.json(await checarUpdateComFolga());
+    }),
+  );
+
+  // Fecha o aviso de "a atualização não deu certo".
+  router.post(
+    "/api/update/limpar-falha",
+    h(async (_req, res) => {
+      limparFalha();
+      res.json(ultimoUpdate());
     }),
   );
 
