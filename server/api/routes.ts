@@ -51,7 +51,7 @@ import {
   setArquivado,
 } from "../services/projects.js";
 import * as store from "../store.js";
-import { registrarRotasSetup } from "../setup/rotas.js";
+import { guardaSetup, registrarRotasSetup } from "../setup/rotas.js";
 import { motorSetup } from "../setup/servico.js";
 import { applyAction, startPreparacao, startTask, steer } from "../workflow/machine.js";
 
@@ -221,6 +221,10 @@ export function buildRouter(): Router {
       });
     }),
   );
+
+  // Atualizar baixa código e reinicia o servidor: mesma guarda das rotas de
+  // instalar (Host local, POST só JSON e Origin local — barra CSRF de outro site).
+  router.use("/api/update", guardaSetup());
 
   // Atualizar o próprio Inhouse (git pull --ff-only) e, sob o supervisor do
   // `npm start`, reiniciar sozinho logo depois de responder.

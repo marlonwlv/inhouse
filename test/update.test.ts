@@ -7,6 +7,14 @@
 import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+// Marcador numa pasta temporária: o teste nunca mexe no da instalação real.
+vi.hoisted(() => {
+  const { mkdtempSync } = require("node:fs") as typeof import("node:fs");
+  const { tmpdir } = require("node:os") as typeof import("node:os");
+  const { join } = require("node:path") as typeof import("node:path");
+  process.env.INHOUSE_UPDATE_MARCADOR = join(mkdtempSync(join(tmpdir(), "inhouse-upd-")), "marcador.json");
+});
+
 const h = vi.hoisted(() => {
   class RunError extends Error {
     constructor(public stdout = "", public stderr = "") {
@@ -70,10 +78,11 @@ import {
   lerResultadoAtualizacao,
   limparFalha,
   ultimoUpdate,
+  _zerarParaTestes,
 } from "../server/services/update.js";
 
-const comSupervisor = (sim: boolean, rodando: string[] = []) =>
-  configurarUpdate({ supervisor: () => sim, tarefasRodando: () => rodando });
+const comSupervisor = (sim: boolean, ocupado: string[] = []) =>
+  configurarUpdate({ supervisor: () => sim, ocupacoes: () => ocupado });
 
 afterEach(() => {
   Object.assign(h.state, {
@@ -88,7 +97,7 @@ afterEach(() => {
   });
   h.state.calls = [];
   comSupervisor(false);
-  limparFalha();
+  _zerarParaTestes();
   rmSync(MARCADOR, { force: true });
   vi.useRealTimers();
 });
@@ -136,12 +145,42 @@ describe("checarUpdate", () => {
 
 describe("aplicarUpdate", () => {
   it("tarefa trabalhando → recusa e NÃO faz pull", async () => {
-    comSupervisor(true, ["Botão azul"]);
+    comSupervisor(true, ["a tarefa “Botão azul”"]);
     const r = await aplicarUpdate();
     expect(r).toMatchObject({ ok: false, codigo: "tarefa_rodando" });
     expect(r.mensagem).toMatch(/Botão azul/);
     expect(r.mensagem).toMatch(/espere/i);
     expect(h.state.calls.some((c) => c[0] === "pull")).toBe(false);
+  });
+
+  it("projeto baixando em segundo plano também segura a atualização", async () => {
+    comSupervisor(true, ["baixando o projeto “loja”"]);
+    const r = await aplicarUpdate();
+    expect(r).toMatchObject({ ok: false, codigo: "tarefa_rodando" });
+    expect(r.mensagem).toMatch(/loja/);
+  });
+
+  it("dois cliques ao mesmo tempo → um pull só, mesma resposta", async () => {
+    comSupervisor(true);
+    const [a, b] = await Promise.all([aplicarUpdate(), aplicarUpdate()]);
+    expect(a).toEqual(b);
+    expect(h.state.calls.filter((c) => c[0] === "pull")).toHaveLength(1);
+  });
+
+  it("recusa não trava: dá para tentar de novo depois", async () => {
+    comSupervisor(true, ["a tarefa “X”"]);
+    expect((await aplicarUpdate()).ok).toBe(false);
+    comSupervisor(true);
+    expect((await aplicarUpdate()).ok).toBe(true);
+  });
+
+  it("com supervisor, o servidor antigo segue dizendo a versão de antes até sair", async () => {
+    comSupervisor(true);
+    await checarUpdate();
+    expect(ultimoUpdate().versao).toBe("aaaaaaa");
+    await aplicarUpdate(); // o pull move o HEAD para bbbbbbb
+    expect(ultimoUpdate().versao).toBe("aaaaaaa");
+    expect(ultimoUpdate().iniciadoEm).toBeTruthy();
   });
 
   it("pasta mexida → recusa e NÃO faz pull (não engole alterações locais)", async () => {
@@ -172,6 +211,17 @@ describe("aplicarUpdate", () => {
     expect(existsSync(MARCADOR)).toBe(true);
     const { readFileSync } = await import("node:fs");
     expect(JSON.parse(readFileSync(MARCADOR, "utf8")).anterior).toBe("aaaaaaa1111111");
+  });
+
+  it("segundo clique com o reinício já agendado → não faz pull de novo nem regrava o marcador", async () => {
+    comSupervisor(true);
+    const r1 = await aplicarUpdate();
+    expect(JSON.parse((await import("node:fs")).readFileSync(MARCADOR, "utf8")).anterior).toBe("aaaaaaa1111111");
+    h.state.calls = [];
+    const r2 = await aplicarUpdate();
+    expect(r2).toEqual(r1);
+    expect(h.state.calls.some((c) => c[0] === "pull")).toBe(false);
+    expect(JSON.parse((await import("node:fs")).readFileSync(MARCADOR, "utf8")).anterior).toBe("aaaaaaa1111111");
   });
 
   it("com supervisor, package-lock mudou → avisa que vai instalar as peças novas", async () => {
@@ -207,8 +257,10 @@ describe("reinício e resultado", () => {
     const reiniciar = vi.fn();
     configurarUpdate({ reiniciar });
     agendarReinicio(100);
+    agendarReinicio(100); // clique duplo: um reinício só
     expect(reiniciar).not.toHaveBeenCalled();
     vi.advanceTimersByTime(100);
+    expect(reiniciar).toHaveBeenCalledTimes(1);
     expect(reiniciar).toHaveBeenCalledWith(CODIGO_REINICIAR);
     expect(CODIGO_REINICIAR).toBe(75);
   });
@@ -220,6 +272,13 @@ describe("reinício e resultado", () => {
     expect(existsSync(MARCADOR)).toBe(false);
     limparFalha();
     expect(ultimoUpdate().falha).toBeUndefined();
+  });
+
+  it("boot depois de uma volta que falhou → aviso honesto, pedindo para fechar e abrir", () => {
+    writeFileSync(MARCADOR, JSON.stringify({ anterior: "x", resultado: "nao_voltou", motivo: "abrir" }));
+    lerResultadoAtualizacao();
+    expect(ultimoUpdate().falha).toMatch(/não conseguiu voltar/i);
+    expect(ultimoUpdate().falha).toMatch(/feche a janela preta/i);
   });
 
   it("boot depois de uma atualização que deu certo → sem aviso, marcador apagado", () => {

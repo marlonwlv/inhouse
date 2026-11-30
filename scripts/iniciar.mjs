@@ -15,18 +15,37 @@
 // como "a versão nova não abre").
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
+import { homedir } from "node:os";
+import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const CODIGO_REINICIAR = 75;
 const ehWin = process.platform === "win32";
 const raiz = process.env.INHOUSE_RAIZ || join(dirname(fileURLToPath(import.meta.url)), "..");
-const marcador = join(raiz, ".inhouse-update.json");
+const marcador = process.env.INHOUSE_UPDATE_MARCADOR || join(raiz, ".inhouse-update.json");
+const marcaDeps = join(raiz, "node_modules", ".inhouse-deps");
 const janelaMs = Number(process.env.INHOUSE_SUPERVISOR_JANELA_MS || 60_000);
 
 const log = (msg) => console.log(`[InHouse] ${msg}`);
+
+// O git que o InHouse instala (Git portátil / winget no Windows) e o gh ficam
+// fora do PATH do terminal: o servidor os acha por server/setup/ambiente.ts, e o
+// supervisor precisa achar o git para voltar a versão. Mesmas pastas, em JS puro.
+(function prepararPath() {
+  const f = process.env.INHOUSE_TOOLS_DIR || join(homedir(), ".inhouse", "ferramentas");
+  const antes = [join(homedir(), ".local", "bin")];
+  if (ehWin) {
+    antes.push(join(f, "git", "cmd"));
+    const pf = [process.env.ProgramFiles, process.env.ProgramW6432, process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, "Programs")];
+    for (const base of pf) if (base) antes.push(join(base, "Git", "cmd"));
+  }
+  const chave = Object.keys(process.env).find((k) => k.toUpperCase() === "PATH") || "PATH";
+  const atual = (process.env[chave] || "").split(delimiter).filter(Boolean);
+  const novas = antes.filter((d) => existsSync(d) && !atual.includes(d));
+  if (novas.length) process.env[chave] = [...novas, ...atual].join(delimiter);
+})();
 
 function comandoFilho() {
   if (process.env.INHOUSE_SUPERVISOR_FILHO) return JSON.parse(process.env.INHOUSE_SUPERVISOR_FILHO);
@@ -42,27 +61,40 @@ function marcaEsperada() {
 
 function depsEmDia() {
   try {
-    return readFileSync(join(raiz, "node_modules", ".inhouse-deps"), "utf8").trim() === marcaEsperada();
+    return readFileSync(marcaDeps, "utf8").trim() === marcaEsperada();
   } catch {
     return false;
   }
 }
 
+/**
+ * O npm do MESMO Node que roda o InHouse, chamado direto (node npm-cli.js), sem
+ * cmd.exe: no Windows o timeout do spawnSync com shell mataria só o cmd.exe e o
+ * npm seguiria escrevendo em node_modules enquanto a volta instala de novo.
+ */
+function comandoNpm() {
+  const args = ["install", "--include=dev", "--no-audit", "--no-fund", "--loglevel=error"];
+  if (process.env.INHOUSE_SUPERVISOR_NPM) return { cmd: JSON.parse(process.env.INHOUSE_SUPERVISOR_NPM), shell: false };
+  const dir = dirname(process.execPath);
+  const candidatos = ehWin
+    ? [join(dir, "node_modules", "npm", "bin", "npm-cli.js")]
+    : [join(dir, "..", "lib", "node_modules", "npm", "bin", "npm-cli.js")];
+  const cli = candidatos.find((c) => existsSync(c));
+  if (cli) return { cmd: [process.execPath, cli, ...args], shell: false };
+  // Último recurso: npm do PATH (npm.cmd no Windows só roda por cmd.exe; argumentos fixos).
+  return { cmd: ["npm", ...args], shell: ehWin };
+}
+
 function instalarDeps() {
   log("Instalando as peças novas do InHouse (pode levar uns 2 minutos)…");
-  const cmd = process.env.INHOUSE_SUPERVISOR_NPM
-    ? JSON.parse(process.env.INHOUSE_SUPERVISOR_NPM)
-    : ["npm", "install", "--include=dev", "--no-audit", "--no-fund", "--loglevel=error"];
-  // npm é npm.cmd no Windows: só roda por cmd.exe (argumentos fixos, nada do usuário).
-  const r = spawnSync(cmd[0], cmd.slice(1), {
-    cwd: raiz,
-    stdio: "inherit",
-    shell: ehWin && !process.env.INHOUSE_SUPERVISOR_NPM,
-    timeout: 15 * 60_000,
-  });
-  if (r.status !== 0) return false;
+  // Apaga a marca ANTES: se o npm cair no meio, node_modules pode ficar pela
+  // metade — sem a marca, a volta e a próxima abertura sabem que precisam instalar.
+  rmSync(marcaDeps, { force: true });
+  const { cmd, shell } = comandoNpm();
+  const r = spawnSync(cmd[0], cmd.slice(1), { cwd: raiz, stdio: "inherit", shell, timeout: 15 * 60_000 });
+  if (r.error || r.status !== 0) return false;
   try {
-    writeFileSync(join(raiz, "node_modules", ".inhouse-deps"), marcaEsperada());
+    writeFileSync(marcaDeps, marcaEsperada());
   } catch {
     return false;
   }
@@ -77,18 +109,30 @@ function lerMarcador() {
   }
 }
 
-/** Volta o código ao commit de antes da atualização e deixa as dependências dele. */
+/**
+ * Volta o código ao commit de antes da atualização e deixa as dependências dele.
+ * Grava o resultado REAL para a tela: "voltou" só se o git voltou e as peças
+ * estão em dia; senão "nao_voltou" (a tela pede para fechar e abrir de novo).
+ */
 function voltarVersao(anterior, motivo) {
   log("A atualização não deu certo. Voltando para a versão de antes…");
   const prefixo = ehWin ? ["-c", "core.longpaths=true"] : [];
   const r = spawnSync("git", [...prefixo, "reset", "--hard", anterior], { cwd: raiz, stdio: "inherit" });
-  if (r.status !== 0) log("Não consegui voltar a versão pelo git. Veja as mensagens acima.");
-  if (!depsEmDia() && !instalarDeps()) log("Não consegui reinstalar as peças da versão de antes.");
+  let voltou = !r.error && r.status === 0;
+  if (!voltou) log(`Não consegui voltar a versão pelo git${r.error ? ` (${r.error.message})` : ""}.`);
+  if (voltou && !depsEmDia() && !instalarDeps()) {
+    log("Não consegui reinstalar as peças da versão de antes.");
+    voltou = false;
+  }
   try {
-    writeFileSync(marcador, JSON.stringify({ anterior, resultado: "voltou", motivo, em: new Date().toISOString() }));
+    writeFileSync(
+      marcador,
+      JSON.stringify({ anterior, resultado: voltou ? "voltou" : "nao_voltou", motivo, em: new Date().toISOString() }),
+    );
   } catch {
     // sem o aviso na tela; o InHouse abre mesmo assim
   }
+  return voltou;
 }
 
 let filho = null;
@@ -145,16 +189,16 @@ function subir() {
 
 function encerrar(sinal) {
   encerrando = true;
-  // Ctrl+C no terminal já chega ao filho pelo grupo de processos; repassar de novo
-  // é inofensivo (o shutdown do servidor é idempotente) e cobre o kill direto.
-  if (filho) {
-    try {
-      filho.kill(sinal);
-    } catch {
-      // já saiu
-    }
-  } else {
-    process.exit(0);
+  if (!filho) process.exit(0);
+  // Windows: o filho está no mesmo console e recebe o Ctrl+C/fechar sozinho;
+  // kill() lá é TerminateProcess na hora (o servidor não limparia os previews).
+  if (ehWin) return;
+  // POSIX: o Ctrl+C já chega pelo grupo de processos; repassar cobre o kill
+  // direto. O tsx só repassa SIGINT/SIGTERM ao servidor, então SIGHUP vira SIGTERM.
+  try {
+    filho.kill(sinal === "SIGINT" ? "SIGINT" : "SIGTERM");
+  } catch {
+    // já saiu
   }
 }
 for (const s of ["SIGINT", "SIGTERM", "SIGHUP", ...(ehWin ? ["SIGBREAK"] : [])]) {

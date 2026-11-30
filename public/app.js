@@ -1462,9 +1462,10 @@ async function postSilencioso(path) {
 
 async function atualizarAgora() {
   if (state.atualizando && state.atualizando.fase !== "erro") return;
+  // Trava ANTES do primeiro await: clique duplo não dispara dois pedidos.
+  setFaseAtualizacao({ fase: "baixando", instalarDeps: false, mensagem: "", codigo: undefined, voltou: false });
   if (state.update?.falha) await postSilencioso("/api/update/limpar-falha");
   state.update = { ...state.update, falha: undefined };
-  setFaseAtualizacao({ fase: "baixando", instalarDeps: false, mensagem: "", codigo: undefined, voltou: false });
   const r = await postSilencioso("/api/update");
   if (!r) {
     setFaseAtualizacao({ fase: "erro", mensagem: "O InHouse não respondeu. Confira se a janela preta do InHouse está aberta e tente de novo." });
@@ -1479,7 +1480,12 @@ async function atualizarAgora() {
     setFaseAtualizacao({ fase: "manual" });
     return;
   }
-  const espera = { versaoAntes: r.versaoAntes, instalarDeps: !!r.instalarDeps, inicio: Date.now() };
+  const espera = {
+    versaoAntes: r.versaoAntes,
+    bootAntes: state.update?.iniciadoEm,
+    instalarDeps: !!r.instalarDeps,
+    inicio: Date.now(),
+  };
   sessionStorage.setItem(UPD_ESPERA_KEY, JSON.stringify(espera));
   setFaseAtualizacao({ fase: r.instalarDeps ? "instalando" : "reiniciando", instalarDeps: !!r.instalarDeps });
   esperarVoltar(espera);
@@ -1512,13 +1518,18 @@ async function esperarVoltar(espera) {
       continue;
     }
     const u = s.update || {};
-    if (u.versao && espera.versaoAntes && u.versao !== espera.versaoAntes) {
+    const outraSubida = u.iniciadoEm && espera.bootAntes && u.iniciadoEm !== espera.bootAntes;
+    // Sucesso = OUTRO servidor respondendo, já na versão nova.
+    if ((outraSubida || caiu) && u.versao && espera.versaoAntes && u.versao !== espera.versaoAntes) {
       sessionStorage.removeItem(UPD_ESPERA_KEY);
       sessionStorage.setItem(UPD_PRONTO_KEY, "1");
       location.reload();
       return;
     }
-    if (!caiu) continue; // ainda é o servidor antigo, prestes a sair
+    // Reiniciou = vimos cair OU é outra subida do servidor (reinício rápido demais
+    // para a consulta pegar no meio). Antes disso é o servidor antigo, prestes a sair.
+    const reiniciou = caiu || outraSubida;
+    if (!reiniciou) continue;
     if (u.falha) {
       state.update = u;
       setFaseAtualizacao({ fase: "erro", mensagem: u.falha, voltou: true });

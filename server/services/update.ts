@@ -21,21 +21,24 @@ import { RunError, git, tryGit } from "./proc.js";
 const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
 /** Combinado com scripts/iniciar.mjs: sair com este código = "reinicia". */
 export const CODIGO_REINICIAR = 75;
-/** Marcador da atualização (ignorado pelo git). Lido pelo supervisor e pelo boot. */
-export const MARCADOR = join(REPO_ROOT, ".inhouse-update.json");
+/**
+ * Marcador da atualização (ignorado pelo git). Lido pelo supervisor e pelo boot.
+ * INHOUSE_UPDATE_MARCADOR só para testes (não mexer no marcador da instalação real).
+ */
+export const MARCADOR = process.env.INHOUSE_UPDATE_MARCADOR || join(REPO_ROOT, ".inhouse-update.json");
 /** Folga entre checagens pedidas pela página (cada uma faz um git fetch). */
 const FOLGA_CHECAR_MS = 5 * 60_000;
 
 interface Opcoes {
-  /** Nomes das tarefas trabalhando agora (não atualiza no meio delas). */
-  tarefasRodando: () => string[];
+  /** O que está trabalhando agora ("a tarefa “X”", "baixando o projeto “Y”"): não atualiza no meio. */
+  ocupacoes: () => string[];
   /** Encerra o servidor com o código dado (o shutdown do index.ts). */
   reiniciar: (codigo: number) => void;
   /** Há supervisor para subir o servidor de novo? */
   supervisor: () => boolean;
 }
 let opcoes: Opcoes = {
-  tarefasRodando: () => [],
+  ocupacoes: () => [],
   reiniciar: () => undefined,
   supervisor: () => process.env.INHOUSE_SUPERVISOR === "1",
 };
@@ -54,11 +57,22 @@ async function ehRepoInhouse(): Promise<boolean> {
 }
 
 let cache: UpdateInfo = { suportado: false, disponivel: false, atras: 0 };
+/** Identidade desta subida do servidor: a página percebe o reinício mesmo sem vê-lo cair. */
+const INICIADO_EM = new Date().toISOString();
+/**
+ * Atualização em andamento (ou já aceita, esperando o reinício): quem clicar de
+ * novo — outra aba, clique duplo — recebe a MESMA resposta, sem um segundo pull
+ * (que disputaria o lock do git e poderia desfazer o primeiro) nem regravar o
+ * marcador com o commit já novo.
+ */
+let emAndamento: Promise<AplicarUpdateResult> | null = null;
+/** Checagem (git fetch) em curso: o pull espera para não disputar as refs. */
+let checando: Promise<UpdateInfo> | null = null;
 /** Aviso de "voltamos para a versão de antes", lido do marcador no boot. */
 let falha: string | undefined;
 
 export function ultimoUpdate(): UpdateInfo {
-  return { ...cache, reiniciaSozinho: opcoes.supervisor(), ...(falha ? { falha } : {}) };
+  return { ...cache, iniciadoEm: INICIADO_EM, reiniciaSozinho: opcoes.supervisor(), ...(falha ? { falha } : {}) };
 }
 
 async function branchAtual(): Promise<string> {
@@ -73,11 +87,23 @@ const curto = (sha: string | null | undefined): string | undefined => (sha ? sha
 
 /** Checa se há commits novos em origin/<branch>. Nunca lança. */
 export async function checarUpdate(): Promise<UpdateInfo> {
+  if (emAndamento) return ultimoUpdate(); // o pull já está mexendo no repo
+  if (checando) return checando;
+  checando = checarAgora().finally(() => {
+    checando = null;
+  });
+  return checando;
+}
+
+async function checarAgora(): Promise<UpdateInfo> {
   if (!(await ehRepoInhouse())) {
     cache = { suportado: false, disponivel: false, atras: 0 };
     return ultimoUpdate();
   }
   const branch = await branchAtual();
+  // A versão sai antes do fetch (que pode demorar com rede ruim): a página que
+  // espera o reinício compara versões e não pode ficar esperando o fetch.
+  cache = { ...cache, suportado: true, versao: curto(await headAtual()) };
   // fetch pode falhar (offline) — tryGit engole; seguimos com o que já temos.
   await tryGit(REPO_ROOT, "fetch", "origin", branch, "--quiet");
   const count = await tryGit(REPO_ROOT, "rev-list", "--count", `HEAD..origin/${branch}`);
@@ -114,6 +140,11 @@ export function lerResultadoAtualizacao(): void {
         m.motivo === "instalar"
           ? "A atualização não terminou (a internet pode ter caído no meio). O InHouse voltou para a versão de antes e está funcionando normalmente."
           : "A versão nova não abriu direito neste computador, então o InHouse voltou para a versão de antes e está funcionando normalmente.";
+    } else if (m.resultado === "nao_voltou") {
+      // Honesto: a volta automática falhou. Reabrir roda a preparação (deps-ok
+      // vê a marca apagada e reinstala), que costuma resolver sozinha.
+      falha =
+        "A atualização não terminou e o InHouse não conseguiu voltar sozinho para a versão de antes. Feche a janela preta do InHouse e abra de novo pelo ícone — ele se arruma ao abrir. Se continuar com problema, peça ajuda para quem instalou.";
     }
   } catch {
     // marcador ilegível: ignora
@@ -131,7 +162,19 @@ export function limparFalha(): void {
  * Recusa no meio de uma tarefa e com a pasta mexida. Se o pull falhar no meio,
  * volta ao commit de antes — o InHouse nunca fica quebrado.
  */
-export async function aplicarUpdate(): Promise<AplicarUpdateResult> {
+export function aplicarUpdate(): Promise<AplicarUpdateResult> {
+  if (emAndamento) return emAndamento;
+  const p = aplicarAgora();
+  emAndamento = p;
+  // Sem reinício (recusa, falha, ou sem supervisor): libera para tentar de novo.
+  void p.then((r) => {
+    if (!r.reiniciar) emAndamento = null;
+  });
+  return p;
+}
+
+async function aplicarAgora(): Promise<AplicarUpdateResult> {
+  if (checando) await checando.catch(() => undefined);
   if (!(await ehRepoInhouse())) {
     return {
       ok: false,
@@ -139,13 +182,12 @@ export async function aplicarUpdate(): Promise<AplicarUpdateResult> {
       mensagem: "Este InHouse não foi instalado de um jeito que se atualiza sozinho. Peça para quem instalou baixar a versão nova.",
     };
   }
-  const rodando = opcoes.tarefasRodando();
-  if (rodando.length > 0) {
-    const qual = rodando.length === 1 ? `a tarefa “${rodando[0]}” está` : `${rodando.length} tarefas estão`;
+  const ocupado = opcoes.ocupacoes();
+  if (ocupado.length > 0) {
     return {
       ok: false,
       codigo: "tarefa_rodando",
-      mensagem: `Agora ${qual} trabalhando. Espere terminar e clique em Atualizar agora de novo — assim nada se perde.`,
+      mensagem: `O InHouse está no meio de um trabalho agora (${ocupado.join(", ")}). Espere terminar e clique em Atualizar agora de novo — assim nada se perde.`,
     };
   }
   const sujo = await tryGit(REPO_ROOT, "status", "--porcelain");
@@ -181,9 +223,9 @@ export async function aplicarUpdate(): Promise<AplicarUpdateResult> {
       (await tryGit(REPO_ROOT, "diff", "--name-only", anterior, depois, "--", "package-lock.json"))?.trim(),
   );
   falha = undefined;
-  await checarUpdate();
 
   if (!opcoes.supervisor()) {
+    await checarAgora(); // some a faixa; este servidor segue no código antigo até reabrir
     return {
       ok: true,
       versaoAntes: curto(anterior),
@@ -198,10 +240,23 @@ export async function aplicarUpdate(): Promise<AplicarUpdateResult> {
     // sem marcador o supervisor reinicia igual, só não sabe para onde voltar
   }
   // Responde antes de sair: a rota chama agendarReinicio() depois do res.json.
+  // Sem checar de novo: este servidor (código antigo) continua dizendo a versão
+  // de antes até sair, e a página só comemora quando OUTRO servidor responder.
   return { ok: true, reiniciar: true, instalarDeps, versaoAntes: curto(anterior), mensagem: "Reiniciando o InHouse…" };
 }
 
 /** Sai com o código de reinício um instante depois (dá tempo da resposta chegar). */
+let reinicioAgendado = false;
 export function agendarReinicio(atrasoMs = 400): void {
+  if (reinicioAgendado) return;
+  reinicioAgendado = true;
   setTimeout(() => opcoes.reiniciar(CODIGO_REINICIAR), atrasoMs);
+}
+
+/** Só para testes: volta ao estado de um servidor recém-aberto. */
+export function _zerarParaTestes(): void {
+  emAndamento = null;
+  checando = null;
+  reinicioAgendado = false;
+  falha = undefined;
 }
