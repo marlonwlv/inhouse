@@ -291,6 +291,8 @@ export interface UpdateInfo {
   /** Quantos commits atrás do origin. */
   atras: number;
   checadoEm?: string;
+  /** Quando este servidor subiu: muda a cada reinício (a UI percebe que reiniciou). */
+  iniciadoEm?: string;
   /** Commit em que o InHouse está rodando (curto) — a UI compara antes/depois do reinício. */
   versao?: string;
   /** Rodando sob o supervisor do `npm start`: dá para reiniciar sozinho depois de atualizar. */

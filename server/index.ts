@@ -13,10 +13,10 @@ import { buildRouter, zerarCacheClaudeStatus } from "./api/routes.js";
 import { abortPhase, claudeStatus } from "./claude/runner.js";
 import { HOST, PORT, ensureDirs } from "./config.js";
 import { broadcast } from "./events.js";
-import { killBackgroundInstalls } from "./services/projects.js";
+import { killBackgroundInstalls, trabalhosEmSegundoPlano } from "./services/projects.js";
 import { stopAllPreviews } from "./services/preview.js";
 import { setPreviewInfo } from "./services/previewState.js";
-import { killInstallsDeEspaco } from "./services/worktrees.js";
+import { instalandoEspaco, killInstallsDeEspaco } from "./services/worktrees.js";
 import { checarUpdate, configurarUpdate, lerResultadoAtualizacao } from "./services/update.js";
 import { iniciarSondagemRevisoes } from "./workflow/machine.js";
 import { backfillSeVazio } from "./eval/coleta.js";
@@ -131,7 +131,14 @@ async function verificarUpdate(): Promise<void> {
 // Resultado da última atualização (o supervisor avisa se precisou voltar a versão).
 lerResultadoAtualizacao();
 configurarUpdate({
-  tarefasRodando: () => listTasks().filter((t) => t.status === "rodando").map((t) => t.title),
+  // O reinício derruba fases do Claude, clones e npm installs: espera tudo terminar.
+  ocupacoes: () => [
+    ...listTasks()
+      .filter((t) => t.status === "rodando")
+      .map((t) => `a tarefa “${t.title}”`),
+    ...trabalhosEmSegundoPlano(),
+    ...(instalandoEspaco() ? ["preparando um espaço de trabalho"] : []),
+  ],
   reiniciar: (codigo) => shutdown("atualização", codigo),
 });
 const updateTimer = setInterval(() => void verificarUpdate(), 60 * 60 * 1000);

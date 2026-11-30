@@ -32,7 +32,8 @@ Mecanismo atual (antes deste plano):
    Baixando → Instalando as peças novas (só se o `package-lock` mudou) → Reiniciando → Pronto.
    A página percebe que o servidor voltou com a versão nova e recarrega sozinha mostrando
    **"Pronto! InHouse atualizado."**
-4. **Tarefa trabalhando** (`status: "rodando"`): não atualiza; mostra "Espere a tarefa terminar".
+4. **Trabalho em andamento** (tarefa `rodando`, projeto baixando, `npm install` de projeto ou de
+   espaço): não atualiza; mostra "Espere a tarefa terminar".
 5. **Falha** em qualquer passo: mensagem simples + **Tentar de novo**; o InHouse nunca fica
    quebrado — volta ao commit anterior (e às dependências dele).
 6. Mac e Windows. Quem ainda roda a versão antiga faz **uma última vez** o fechar/abrir (o código
@@ -76,6 +77,21 @@ reload. Timeout de 10 min → "está demorando mais que o normal, olhe a janela 
 rollback, marcador e falha no boot); `test/supervisor.test.ts` (reinicia no 75, sai com outro
 código, instala deps com fake npm, rollback por npm falho e por queda logo após atualizar, com
 repositório git real); `test/ui-static.test.ts` cobre a faixa no HTML.
+
+## Ajustes da revisão (/review + revisor independente)
+
+- `/api/update*` com a mesma guarda das rotas de instalar (Host local, POST só JSON, Origin local).
+- Uma atualização por vez: chamadas simultâneas recebem a mesma promessa (sem dois `git pull`
+  disputando o lock nem regravando o marcador com o commit novo); a UI trava antes do 1º `await`.
+- O servidor antigo não reporta a versão nova antes de sair; a página só comemora quando OUTRO
+  servidor (`iniciadoEm` diferente) responde com outra `versao`. A versão sai antes do `git fetch`.
+- Supervisor: apaga `node_modules/.inhouse-deps` antes do `npm install` (install pela metade nunca
+  passa por "em dia"); npm chamado como `node npm-cli.js` (sem `cmd.exe`, o timeout mata o npm de
+  verdade); PATH com o Git que o InHouse instala; a volta grava `nao_voltou` quando o git ou a
+  reinstalação falham, e a tela pede para fechar e abrir (o lançador reinstala ao abrir).
+- Windows: o supervisor não repassa sinais (o filho recebe o evento do console sozinho);
+  `inhouse.cmd` termina num bloco de uma linha, porque o `cmd.exe` lê o arquivo aos pedaços e o
+  `git pull` troca o arquivo enquanto ele roda.
 
 ## Fora de escopo
 

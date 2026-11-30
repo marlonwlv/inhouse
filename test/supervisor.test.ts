@@ -31,19 +31,26 @@ const passo = roteiro[n] ?? { codigo: 0 };
 const versao = readFileSync(join(raiz, "versao.txt"), "utf8").trim();
 appendFileSync(join(bin, "log"), "servidor " + versao + " sup=" + process.env.INHOUSE_SUPERVISOR + "\\n");
 if (passo.atualizar) {
-  const anterior = spawnSync("git", ["rev-parse", "HEAD"], { cwd: raiz, encoding: "utf8" }).stdout.trim();
+  const anterior = passo.anteriorFalso || spawnSync("git", ["rev-parse", "HEAD"], { cwd: raiz, encoding: "utf8" }).stdout.trim();
   spawnSync("git", ["reset", "--hard", passo.atualizar], { cwd: raiz });
   writeFileSync(join(raiz, ".inhouse-update.json"), JSON.stringify({ anterior }));
 }
 process.exit(passo.codigo);
 `;
 
+// npm fingido: mexe em node_modules (como um install de verdade, mesmo quando
+// cai no meio) e sai com o próximo código da lista.
 const NPM = `
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 const bin = process.env.TESTE_BIN;
 appendFileSync(join(bin, "log"), "npm\\n");
-process.exit(Number(readFileSync(join(bin, "npm-codigo"), "utf8")));
+writeFileSync(join(process.cwd(), "node_modules", "pela-metade"), "x");
+const nFile = join(bin, "npm-n");
+const n = existsSync(nFile) ? Number(readFileSync(nFile, "utf8")) : 0;
+writeFileSync(nFile, String(n + 1));
+const codigos = readFileSync(join(bin, "npm-codigo"), "utf8").split(",").map(Number);
+process.exit(codigos[Math.min(n, codigos.length - 1)]);
 `;
 
 let base: string;
@@ -66,9 +73,9 @@ function commit(versao: string, lock: string): string {
   return git("rev-parse", "HEAD");
 }
 
-function rodar(roteiro: unknown[], npmCodigo = 0) {
+function rodar(roteiro: unknown[], npmCodigos: number[] = [0]) {
   writeFileSync(join(bin, "roteiro.json"), JSON.stringify(roteiro));
-  writeFileSync(join(bin, "npm-codigo"), String(npmCodigo));
+  writeFileSync(join(bin, "npm-codigo"), npmCodigos.join(","));
   const r = spawnSync(process.execPath, [SUPERVISOR], {
     encoding: "utf8",
     timeout: 60_000,
@@ -137,11 +144,26 @@ describe("supervisor do npm start", () => {
     expect(marcador()).toMatchObject({ anterior: v1 }); // o servidor de verdade apaga no boot
   });
 
-  it("npm install falhou → volta para a versão de antes e avisa o motivo", () => {
-    const r = rodar([{ codigo: 75, atualizar: v3 }, { codigo: 0 }], 1);
-    expect(r.log).toEqual(["servidor v1 sup=1", "npm", "servidor v1 sup=1"]);
+  it("npm install caiu no meio → volta para a versão de antes e REINSTALA as peças dela", () => {
+    const r = rodar([{ codigo: 75, atualizar: v3 }, { codigo: 0 }], [1, 0]);
+    // A marca foi apagada antes do 1º npm: a volta sabe que node_modules pode estar pela metade.
+    expect(r.log).toEqual(["servidor v1 sup=1", "npm", "npm", "servidor v1 sup=1"]);
     expect(git("rev-parse", "HEAD")).toBe(v1);
+    expect(readFileSync(join(raiz, "node_modules", ".inhouse-deps"), "utf8")).toBe(marca());
     expect(marcador()).toMatchObject({ anterior: v1, resultado: "voltou", motivo: "instalar" });
+  });
+
+  it("npm falha também na volta → diz a verdade (nao_voltou) e deixa sem marca, para a próxima abertura instalar", () => {
+    const r = rodar([{ codigo: 75, atualizar: v3 }, { codigo: 0 }], [1, 1]);
+    expect(r.log).toEqual(["servidor v1 sup=1", "npm", "npm", "servidor v1 sup=1"]);
+    expect(marcador()).toMatchObject({ resultado: "nao_voltou", motivo: "instalar" });
+    expect(existsSync(join(raiz, "node_modules", ".inhouse-deps"))).toBe(false);
+  });
+
+  it("git não consegue voltar → nao_voltou (nunca finge que voltou)", () => {
+    const r = rodar([{ codigo: 75, atualizar: v2, anteriorFalso: "0".repeat(40) }, { codigo: 1 }, { codigo: 0 }]);
+    expect(r.codigo).toBe(0);
+    expect(marcador()).toMatchObject({ resultado: "nao_voltou", motivo: "abrir" });
   });
 
   it("versão nova cai logo ao abrir → volta para a de antes e sobe de novo", () => {
