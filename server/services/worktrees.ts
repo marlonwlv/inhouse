@@ -20,6 +20,10 @@ const NPM_INSTALL_TIMEOUT_MS = 10 * 60 * 1000;
 
 /** Installs de espaço (npm/pnpm) em andamento — mortos no shutdown para não virar órfãos. */
 const installsDeEspaco = new Set<ChildProcess>();
+/** Há espaço de trabalho instalando dependências agora? */
+export function instalandoEspaco(): boolean {
+  return installsDeEspaco.size > 0;
+}
 export function killInstallsDeEspaco(): void {
   for (const child of installsDeEspaco) {
     matarFilho(child, "SIGKILL");

@@ -26,8 +26,8 @@ const ehWin = process.platform === "win32";
 const raizTmp = mkdtempSync(join(tmpdir(), "inhouse-smoke-"));
 const dataDir = join(raizTmp, "data");
 const projectsDir = join(raizTmp, "projetos");
-const porta = Number(process.env.INHOUSE_SMOKE_PORT ?? 4480 + Math.floor(Math.random() * 15));
-const base = `http://127.0.0.1:${porta}`;
+let porta;
+let base;
 let passo = "início";
 let servidor;
 let saidaServidor = "";
@@ -75,6 +75,18 @@ function portaLivre(p) {
   });
 }
 
+function escolherPortaLivre() {
+  return new Promise((resolve, reject) => {
+    const s = createServer();
+    s.once("error", reject);
+    s.listen(0, "127.0.0.1", () => {
+      const endereco = s.address();
+      const escolhida = typeof endereco === "object" && endereco ? endereco.port : 0;
+      s.close((err) => (err ? reject(err) : resolve(escolhida)));
+    });
+  });
+}
+
 function matarServidor() {
   if (!servidor?.pid || servidor.exitCode !== null) return;
   if (ehWin) spawnSync("taskkill", ["/pid", String(servidor.pid), "/T", "/F"], { stdio: "ignore" });
@@ -82,6 +94,10 @@ function matarServidor() {
 }
 
 async function main() {
+  porta = process.env.INHOUSE_SMOKE_PORT ? Number(process.env.INHOUSE_SMOKE_PORT) : await escolherPortaLivre();
+  if (!Number.isInteger(porta) || porta < 1 || porta > 65_535) throw new Error("INHOUSE_SMOKE_PORT inválida");
+  if (!(await portaLivre(porta))) throw new Error(`a porta ${porta} já está ocupada`);
+  base = `http://127.0.0.1:${porta}`;
   mkdirSync(dataDir, { recursive: true });
   mkdirSync(projectsDir, { recursive: true });
 
@@ -105,6 +121,10 @@ async function main() {
   servidor.stdout.on("data", coletar);
   servidor.stderr.on("data", coletar);
   await esperar("o servidor responder", async () => (await fetch(base + "/api/state")).ok, 60_000);
+  // Uma porta ocupada por outro InHouse não pode virar falso positivo: dê tempo
+  // para EADDRINUSE encerrar o filho e confirme que é o processo deste smoke.
+  await dormir(100);
+  if (servidor.exitCode !== null) throw new Error(`o servidor de teste encerrou antes da validação (código ${servidor.exitCode})`);
   log(`servidor no ar em ${base}`);
 
   passo = "UI e estado";

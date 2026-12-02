@@ -42,11 +42,9 @@ echo.
 echo O InHouse esta aberto no seu navegador.
 echo (Feche esta janela para encerrar o InHouse.)
 echo.
-call npm start
-echo.
-echo O InHouse foi encerrado.
-pause
-exit /b 0
+rem Numa linha so: o cmd.exe le este arquivo aos pedacos e o "Atualizar agora"
+rem troca o arquivo no disco enquanto o InHouse roda; o bloco ja foi lido inteiro.
+(call npm start & echo. & echo O InHouse foi encerrado. & pause & exit /b 0)
 
 :nodeok
 where node >nul 2>nul || exit /b 1

@@ -56,6 +56,17 @@ Dê **dois cliques em `inhouse.cmd`**. Uma janela preta abre e, em alguns segund
 
 Seus apps ficam em `C:\Users\<você>\Inhouse` e o estado do Inhouse em `C:\Users\<você>\.inhouse`.
 
+### Atualizar o InHouse baixado por ZIP
+
+Quando houver uma versão nova, aparece uma faixa no topo. Clique em **Atualizar agora** e
+mantenha a página e a janela preta abertas. O InHouse baixa e confere a versão, reinicia sozinho
+e volta com **Pronto! InHouse atualizado.** Seus apps, tarefas, configurações e `.env` continuam
+no lugar. Se a versão nova não abrir, o InHouse restaura a anterior automaticamente.
+
+A versão antiga que ainda não tem este atualizador precisa ser substituída manualmente uma última
+vez. Depois disso, as próximas atualizações são feitas pela própria tela. Se a pasta estiver num
+local protegido ou sincronizado, mova-a para `Documentos\inhouse` antes dessa primeira migração.
+
 ## Problemas comuns
 
 | O que aparece | O que fazer |
@@ -115,6 +126,14 @@ Use uma conta de Windows "normal" (sem ser desenvolvedor), de preferência com o
 **Fechar**
 - [ ] Fechar a janela preta encerra o Inhouse **e** os previews: depois disso, <http://127.0.0.1:4400> não abre e as portas 4500+ ficam livres.
 - [ ] Abrir de novo com `inhouse.cmd`: os projetos e as tarefas continuam lá.
+
+**Atualização da pasta ZIP**
+- [ ] Uma release posterior mostra a faixa de atualização.
+- [ ] Com uma tarefa rodando, **Atualizar agora** pede para esperar e não reinicia.
+- [ ] Sem tarefa rodando, a atualização reinicia, mantém apps/tarefas/`.env` e mostra **Pronto**.
+- [ ] `inhouse.cmd` continua abrindo por dois cliques depois da troca.
+- [ ] O teste funciona numa pasta com espaço/acentos e com antivírus ativo.
+- [ ] Uma release de teste que falha no primeiro boot restaura a versão anterior e explica a volta.
 
 Se algo falhar, mande para o time técnico: um print da tela, o texto da janela preta e o arquivo `C:\Users\<você>\.inhouse\state.json`.
 

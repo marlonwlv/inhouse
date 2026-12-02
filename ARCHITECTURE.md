@@ -70,6 +70,10 @@ espec → plano → aprovacao(H) → execucao → verificacoes → teste(H) → 
   + `server/config.ts`. Dono: Agente C.
 - `server/platform.ts` — diferenças de SO (achar o claude, montar comando, matar árvore, shell
   das receitas, rename com retry). Funções puras testadas simulando win32 em `test/platform.test.ts`.
+- `server/services/update.ts` + `updatePackage.ts` — detectam atualização por git ou release ZIP,
+  validam e preparam o pacote sem mexer na instalação ativa.
+- `scripts/iniciar.mjs` — supervisor sem dependências: troca arquivos com diário externo,
+  reinicia, testa o primeiro boot e restaura a versão anterior se algo falhar.
 - `public/` — UI. Dono: Agente D.
 - `templates/app-starter/` — template embutido (Vite+React+TS + CLAUDE.md do template).
 - `test/` — mock do claude + testes de máquina de estados/gates/store. Dono: Agente E.
