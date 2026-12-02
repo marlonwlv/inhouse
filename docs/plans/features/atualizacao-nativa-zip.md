@@ -41,7 +41,7 @@ do app, quando existirem.
   sem shell. O conteúdo é validado antes da troca: uma única raiz, `package.json` com nome
   `inhouse` e versão esperada, `package-lock.json`, lançadores e `server/`.
 - **Staging:** fica ao lado da instalação, não em `~/.inhouse`, para que cada rename aconteça no
-  mesmo volume. O diário em `~/.inhouse/update/` guarda protocolo, versão, raiz canônica, backup,
+  mesmo volume. O diário em `~/.inhouse/update.json` guarda protocolo, versão, raiz canônica, backup,
   staging, fase e lista de entradas já movidas; gravação é `tmp` + rename. Nenhum caminho vindo da
   rede é usado como destino.
 - **Troca:** a raiz permanece no lugar, pois no Windows o `cmd.exe` aberto mantém essa pasta como
@@ -68,8 +68,7 @@ do app, quando existirem.
 - `UpdateInfo`: inclui `tipo: "git" | "zip"`, `versao`, `novaVersao?`, `reiniciaSozinho` e
   `falha?`; instalações sem release acessível continuam funcionando sem aviso.
 - `POST /api/update`: mantém a proteção local de Host/Origin/JSON, é idempotente e retorna códigos
-  estáveis (`tarefa_rodando`, `download_falhou`, `pacote_invalido`, `permissao_negada`,
-  `rollback_falhou`).
+  estáveis (`tarefa_rodando`, `falha_download`, `pacote_invalido`, `permissao_negada`).
 - Marcador persistente não guarda segredo e é escrito atomicamente.
 
 ## Critérios de aceite

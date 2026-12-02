@@ -31,6 +31,8 @@ const h = vi.hoisted(() => {
     lockMudou: false,
     head: "aaaaaaa1111111",
     calls: [] as string[][],
+    release: null as null | { versao: string; url: string },
+    prepararFalha: "" as "" | "pacote_invalido" | "falha_download" | "permissao_negada",
   };
   return { RunError, state };
 });
@@ -67,6 +69,20 @@ vi.mock("../server/services/proc.js", () => ({
   },
 }));
 
+vi.mock("../server/services/updatePackage.js", () => ({
+  buscarReleaseZip: async () => h.state.release,
+  prepararPacoteZip: async () => {
+    if (h.state.prepararFalha === "permissao_negada") throw Object.assign(new Error("sem permissão"), { code: "EACCES" });
+    if (h.state.prepararFalha) throw new Error(h.state.prepararFalha);
+    return {
+      staging: "/tmp/.inhouse-update-teste/extraido/release",
+      backup: "/tmp/.inhouse-backup-teste",
+      raizTemporaria: "/tmp/.inhouse-update-teste",
+      instalarDeps: true,
+    };
+  },
+}));
+
 import {
   CODIGO_REINICIAR,
   MARCADOR,
@@ -94,6 +110,8 @@ afterEach(() => {
     pullMoveHead: false,
     lockMudou: false,
     head: "aaaaaaa1111111",
+    release: null,
+    prepararFalha: "",
   });
   h.state.calls = [];
   comSupervisor(false);
@@ -113,16 +131,23 @@ describe("checarUpdate", () => {
     expect((await checarUpdate()).disponivel).toBe(false);
   });
 
-  it("não é clone git → não suportado (degrada em silêncio)", async () => {
+  it("não é clone git → instalação ZIP suportada, sem aviso quando não há release nova", async () => {
     h.state.isRepo = false;
     const u = await checarUpdate();
-    expect(u.suportado).toBe(false);
+    expect(u.suportado).toBe(true);
     expect(u.disponivel).toBe(false);
+    expect(u.tipo).toBe("zip");
   });
 
-  it("sem origin → não suportado", async () => {
+  it("sem origin → usa o provedor ZIP", async () => {
     h.state.hasOrigin = false;
-    expect((await checarUpdate()).suportado).toBe(false);
+    expect((await checarUpdate()).tipo).toBe("zip");
+  });
+
+  it("ZIP com release posterior → disponível e informa a versão nova", async () => {
+    h.state.isRepo = false;
+    h.state.release = { versao: "0.3.1", url: "https://api.github.com/x.zip" };
+    expect(await checarUpdate()).toMatchObject({ suportado: true, disponivel: true, tipo: "zip", novaVersao: "0.3.1" });
   });
 
   it("diz se reinicia sozinho (há supervisor)", async () => {
@@ -193,6 +218,38 @@ describe("aplicarUpdate", () => {
   it("não é clone git → sem_suporte", async () => {
     h.state.isRepo = false;
     expect(await aplicarUpdate()).toMatchObject({ ok: false, codigo: "sem_suporte" });
+  });
+
+  it("ZIP com supervisor → prepara pacote, grava marcador externo e reinicia", async () => {
+    h.state.isRepo = false;
+    h.state.release = { versao: "0.3.1", url: "https://api.github.com/x.zip" };
+    comSupervisor(true);
+    const r = await aplicarUpdate();
+    expect(r).toMatchObject({ ok: true, reiniciar: true, instalarDeps: true, versaoAntes: "0.3.0" });
+    const marcador = JSON.parse((await import("node:fs")).readFileSync(MARCADOR, "utf8"));
+    expect(marcador).toMatchObject({ protocolo: 1, tipo: "zip", anterior: "0.3.0", nova: "0.3.1", fase: "preparado" });
+  });
+
+  it("ZIP inválido → não reinicia e explica que a conferência falhou", async () => {
+    h.state.isRepo = false;
+    h.state.release = { versao: "0.3.1", url: "https://api.github.com/x.zip" };
+    h.state.prepararFalha = "pacote_invalido";
+    comSupervisor(true);
+    const r = await aplicarUpdate();
+    expect(r).toMatchObject({ ok: false, codigo: "pacote_invalido" });
+    expect(r.mensagem).toMatch(/conferência de segurança/i);
+    expect(existsSync(MARCADOR)).toBe(false);
+  });
+
+  it("pasta sem permissão → não reinicia e orienta mover para Documentos", async () => {
+    h.state.isRepo = false;
+    h.state.release = { versao: "0.3.1", url: "https://api.github.com/x.zip" };
+    h.state.prepararFalha = "permissao_negada";
+    comSupervisor(true);
+    const r = await aplicarUpdate();
+    expect(r).toMatchObject({ ok: false, codigo: "permissao_negada" });
+    expect(r.mensagem).toMatch(/Documentos/);
+    expect(existsSync(MARCADOR)).toBe(false);
   });
 
   it("sem supervisor → git pull --ff-only e pede fechar e abrir (sem marcador)", async () => {
@@ -281,10 +338,10 @@ describe("reinício e resultado", () => {
     expect(ultimoUpdate().falha).toMatch(/feche a janela preta/i);
   });
 
-  it("boot depois de uma atualização que deu certo → sem aviso, marcador apagado", () => {
+  it("boot durante a janela de prova → sem aviso e mantém marcador para o supervisor", () => {
     writeFileSync(MARCADOR, JSON.stringify({ anterior: "x" }));
     lerResultadoAtualizacao();
     expect(ultimoUpdate().falha).toBeUndefined();
-    expect(existsSync(MARCADOR)).toBe(false);
+    expect(existsSync(MARCADOR)).toBe(true);
   });
 });

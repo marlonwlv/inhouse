@@ -44,8 +44,8 @@ describe("faixa de versão nova", () => {
   });
 
   it("fala a língua de quem não é técnico, com Atualizar agora e Depois", () => {
-    expect(js).toContain("Tem uma versão nova do InHouse com correções.");
-    expect(js).toContain("Clique para atualizar — leva menos de 1 minuto.");
+    expect(js).toContain("Tem uma versão nova do InHouse.");
+    expect(js).toContain("Atualize agora para receber correções e melhorias.");
     expect(js).toContain(">Atualizar agora<");
     expect(js).toContain(">Depois<");
     expect(js).toContain("Pronto! InHouse atualizado.");

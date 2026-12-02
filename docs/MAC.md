@@ -67,6 +67,17 @@ segundos, o navegador abre o InHouse.
 
 Seus apps ficam em `~/Inhouse` e o estado do InHouse em `~/.inhouse`.
 
+### Atualizar o InHouse baixado por ZIP
+
+Quando houver uma versão nova, aparece uma faixa no topo. Clique em **Atualizar agora** e
+mantenha a página e a janela do InHouse abertas. Ele baixa e confere a versão, reinicia sozinho
+e volta com **Pronto! InHouse atualizado.** Seus apps, tarefas, configurações e `.env` continuam
+no lugar. Se a versão nova não abrir, o InHouse restaura a anterior automaticamente.
+
+A versão antiga que ainda não tem este atualizador precisa ser substituída manualmente uma última
+vez. Depois disso, as próximas atualizações são feitas pela própria tela. Isso vale para a pasta
+aberta com `inhouse.command`; o app de menu bar instalado por DMG tem um ciclo separado.
+
 ## Problemas comuns
 
 | O que aparece | O que fazer |
@@ -95,3 +106,8 @@ Seus apps ficam em `~/Inhouse` e o estado do InHouse em `~/.inhouse`.
 - [ ] "Seu nome no Git" e "Começar a usar" levam aos apps; abrir de novo vai direto.
 - [ ] Clique direito → Abrir libera o `inhouse.command` baixado da internet.
 - [ ] O app de menu bar continua abrindo normalmente.
+- [ ] Numa instalação extraída de ZIP, uma release posterior mostra a faixa de atualização.
+- [ ] Com uma tarefa rodando, **Atualizar agora** pede para esperar e não reinicia.
+- [ ] Sem tarefa rodando, a atualização reinicia, mantém apps/tarefas/`.env` e mostra **Pronto**.
+- [ ] Depois da troca, `inhouse.command` e os scripts `.sh` continuam executáveis.
+- [ ] Uma release de teste que falha no primeiro boot restaura a versão anterior e explica a volta.

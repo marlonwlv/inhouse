@@ -15,16 +15,16 @@
 // como "a versão nova não abre").
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { basename, delimiter, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const CODIGO_REINICIAR = 75;
 const ehWin = process.platform === "win32";
 const raiz = process.env.INHOUSE_RAIZ || join(dirname(fileURLToPath(import.meta.url)), "..");
-const marcador = process.env.INHOUSE_UPDATE_MARCADOR || join(raiz, ".inhouse-update.json");
+const marcador = process.env.INHOUSE_UPDATE_MARCADOR || join(homedir(), ".inhouse", "update.json");
 const marcaDeps = join(raiz, "node_modules", ".inhouse-deps");
 const janelaMs = Number(process.env.INHOUSE_SUPERVISOR_JANELA_MS || 60_000);
 
@@ -109,12 +109,150 @@ function lerMarcador() {
   }
 }
 
+function gravarMarcador(valor) {
+  mkdirSync(dirname(marcador), { recursive: true });
+  const tmp = `${marcador}.tmp-${process.pid}`;
+  writeFileSync(tmp, JSON.stringify(valor));
+  renameSync(tmp, marcador);
+}
+
+function esperar(ms) {
+  const ate = Date.now() + ms;
+  while (Date.now() < ate) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(50, ate - Date.now()));
+}
+
+function renomearComRetry(origem, destino) {
+  let ultimo;
+  for (let i = 0; i < 8; i++) {
+    try {
+      renameSync(origem, destino);
+      return;
+    } catch (err) {
+      ultimo = err;
+      if (!ehWin || !["EPERM", "EBUSY", "EACCES"].includes(err?.code)) break;
+      esperar(40 * (i + 1));
+    }
+  }
+  throw ultimo;
+}
+
+const localPreservado = (nome) =>
+  nome === "node_modules" || nome === ".inhouse-local.json" ||
+  (nome === ".env" || (nome.startsWith(".env.") && !/^\.env\.(example|sample|template|dist)$/.test(nome)));
+
+function marcadorZipValido(m) {
+  if (!m || m.protocolo !== 1 || m.tipo !== "zip") return false;
+  const root = resolve(raiz);
+  const pai = dirname(root);
+  const temp = resolve(String(m.raizTemporaria || ""));
+  const staging = resolve(String(m.staging || ""));
+  const backup = resolve(String(m.backup || ""));
+  return resolve(String(m.raiz || "")) === root && dirname(temp) === pai && basename(temp).startsWith(".inhouse-update-") &&
+    staging.startsWith(temp + sep) && dirname(backup) === pai && basename(backup).startsWith(".inhouse-backup-");
+}
+
+function passoMovido(m, tipo, nome) {
+  const chave = tipo === "antigo" ? "antigos" : "novos";
+  m[chave] = [...new Set([...(m[chave] || []), nome])];
+  delete m.operacao;
+  gravarMarcador(m);
+}
+
+function moverComDiario(m, tipo, nome, origem, destino) {
+  m.operacao = { tipo, nome };
+  gravarMarcador(m);
+  renomearComRetry(origem, destino);
+  passoMovido(m, tipo, nome);
+}
+
+function aplicarPermissoes(dir) {
+  if (ehWin) return;
+  const visitar = (p) => {
+    for (const nome of readdirSync(p)) {
+      const alvo = join(p, nome);
+      const st = statSync(alvo);
+      if (st.isDirectory()) visitar(alvo);
+      else if (nome.endsWith(".sh") || nome.endsWith(".command")) chmodSync(alvo, 0o755);
+    }
+  };
+  for (const nome of ["inhouse.command", "setup.command"]) {
+    const alvo = join(dir, nome);
+    if (existsSync(alvo)) chmodSync(alvo, 0o755);
+  }
+  const scripts = join(dir, "scripts");
+  if (existsSync(scripts)) visitar(scripts);
+}
+
+function trocarZip(m) {
+  if (!marcadorZipValido(m) || !existsSync(m.staging)) throw new Error("marcador ZIP inválido");
+  mkdirSync(m.backup);
+  m.fase = "trocando";
+  m.antigos ||= [];
+  m.novos ||= [];
+  gravarMarcador(m);
+  for (const nome of readdirSync(raiz)) {
+    if (localPreservado(nome) || nome === ".git") continue;
+    moverComDiario(m, "antigo", nome, join(raiz, nome), join(m.backup, nome));
+  }
+  for (const nome of readdirSync(m.staging)) {
+    if (localPreservado(nome)) continue;
+    moverComDiario(m, "novo", nome, join(m.staging, nome), join(raiz, nome));
+  }
+  aplicarPermissoes(raiz);
+  m.fase = "instalada";
+  gravarMarcador(m);
+}
+
+function completarOperacaoInterrompida(m) {
+  const op = m.operacao;
+  if (!op?.nome || !["antigo", "novo"].includes(op.tipo)) return;
+  const destino = op.tipo === "antigo" ? join(m.backup, op.nome) : join(raiz, op.nome);
+  if (existsSync(destino)) passoMovido(m, op.tipo, op.nome);
+  else delete m.operacao;
+}
+
+function voltarZip(m, motivo) {
+  log("A atualização não deu certo. Voltando para a versão de antes…");
+  let voltou = marcadorZipValido(m);
+  try {
+    completarOperacaoInterrompida(m);
+    for (const nome of [...(m.novos || [])].reverse()) rmSync(join(raiz, nome), { recursive: true, force: true });
+    for (const nome of [...(m.antigos || [])].reverse()) {
+      const origem = join(m.backup, nome);
+      if (existsSync(origem)) renomearComRetry(origem, join(raiz, nome));
+    }
+    aplicarPermissoes(raiz);
+  } catch (err) {
+    voltou = false;
+    log(`Não consegui restaurar todos os arquivos (${err?.message || err}).`);
+  }
+  if (voltou && !depsEmDia() && !instalarDeps()) voltou = false;
+  m.resultado = voltou ? "voltou" : "nao_voltou";
+  m.motivo = motivo;
+  m.fase = "finalizada";
+  m.em = new Date().toISOString();
+  try { gravarMarcador(m); } catch { /* a próxima abertura ainda tenta preparar */ }
+  if (voltou) {
+    rmSync(m.backup, { recursive: true, force: true });
+    rmSync(m.raizTemporaria, { recursive: true, force: true });
+  }
+  return voltou;
+}
+
+function finalizarZip(m) {
+  rmSync(m.backup, { recursive: true, force: true });
+  rmSync(m.raizTemporaria, { recursive: true, force: true });
+  rmSync(marcador, { force: true });
+}
+
 /**
  * Volta o código ao commit de antes da atualização e deixa as dependências dele.
  * Grava o resultado REAL para a tela: "voltou" só se o git voltou e as peças
  * estão em dia; senão "nao_voltou" (a tela pede para fechar e abrir de novo).
  */
-function voltarVersao(anterior, motivo) {
+function voltarVersao(atualizacao, motivo) {
+  if (atualizacao?.tipo === "zip") return voltarZip(atualizacao, motivo);
+  const anterior = typeof atualizacao === "string" ? atualizacao : atualizacao?.anterior;
   log("A atualização não deu certo. Voltando para a versão de antes…");
   const prefixo = ehWin ? ["-c", "core.longpaths=true"] : [];
   const r = spawnSync("git", [...prefixo, "reset", "--hard", anterior], { cwd: raiz, stdio: "inherit" });
@@ -125,10 +263,7 @@ function voltarVersao(anterior, motivo) {
     voltou = false;
   }
   try {
-    writeFileSync(
-      marcador,
-      JSON.stringify({ anterior, resultado: voltou ? "voltou" : "nao_voltou", motivo, em: new Date().toISOString() }),
-    );
+    gravarMarcador({ protocolo: 1, tipo: "git", anterior, resultado: voltou ? "voltou" : "nao_voltou", motivo, em: new Date().toISOString() });
   } catch {
     // sem o aviso na tela; o InHouse abre mesmo assim
   }
@@ -137,8 +272,8 @@ function voltarVersao(anterior, motivo) {
 
 let filho = null;
 let encerrando = false;
-/** Commit de antes da última atualização, enquanto a versão nova ainda está "em prova". */
-let anteriorEmProva = null;
+/** Atualização enquanto a versão nova ainda está "em prova". */
+let atualizacaoEmProva = null;
 
 function subir() {
   const [cmd, ...args] = comandoFilho();
@@ -158,31 +293,46 @@ function subir() {
 
     if (code === CODIGO_REINICIAR) {
       const m = lerMarcador();
-      anteriorEmProva = m && !m.resultado && m.anterior ? m.anterior : null;
+      atualizacaoEmProva = m && !m.resultado && m.anterior ? m : null;
       log("Reiniciando o InHouse com a versão nova…");
+      if (m?.tipo === "zip") {
+        try {
+          trocarZip(m);
+        } catch (err) {
+          log(`Não consegui trocar os arquivos (${err?.message || err}).`);
+          voltarZip(m, "trocar");
+          atualizacaoEmProva = null;
+          subir();
+          return;
+        }
+      }
       if (!depsEmDia() && !instalarDeps()) {
-        if (anteriorEmProva) voltarVersao(anteriorEmProva, "instalar");
-        anteriorEmProva = null;
+        if (atualizacaoEmProva) voltarVersao(atualizacaoEmProva, "instalar");
+        atualizacaoEmProva = null;
       }
       subir();
       return;
     }
 
     const caiuCedo = code !== 0 && Date.now() - inicio < janelaMs;
-    if (caiuCedo && anteriorEmProva) {
-      const anterior = anteriorEmProva;
-      anteriorEmProva = null; // uma volta só: se a versão de antes também cair, encerra
-      voltarVersao(anterior, "abrir");
+    if (caiuCedo && atualizacaoEmProva) {
+      const atualizacao = atualizacaoEmProva;
+      atualizacaoEmProva = null; // uma volta só: se a versão de antes também cair, encerra
+      voltarVersao(atualizacao, "abrir");
       subir();
       return;
     }
     process.exit(code ?? (signal ? 1 : 0));
   });
   // Passou da janela de prova: a versão nova está de pé.
-  if (anteriorEmProva) {
-    const prova = anteriorEmProva;
+  if (atualizacaoEmProva) {
+    const prova = atualizacaoEmProva;
     setTimeout(() => {
-      if (anteriorEmProva === prova && filho) anteriorEmProva = null;
+      if (atualizacaoEmProva === prova && filho) {
+        if (prova.tipo === "zip") finalizarZip(prova);
+        else rmSync(marcador, { force: true });
+        atualizacaoEmProva = null;
+      }
     }, janelaMs).unref();
   }
 }
@@ -208,5 +358,25 @@ for (const s of ["SIGINT", "SIGTERM", "SIGHUP", ...(ehWin ? ["SIGBREAK"] : [])])
 if (!existsSync(join(raiz, "package.json"))) {
   log(`Pasta do InHouse não encontrada: ${raiz}`);
   process.exit(1);
+}
+// Se a máquina parou no meio da troca, recupera antes de abrir qualquer servidor.
+const pendente = lerMarcador();
+if (pendente?.tipo === "zip" && !pendente.resultado) {
+  try {
+    if (pendente.fase === "preparado") trocarZip(pendente);
+    else if (pendente.fase === "trocando") {
+      voltarZip(pendente, "interrompida");
+    }
+    if (pendente.fase === "instalada") {
+      atualizacaoEmProva = pendente;
+      if (!depsEmDia() && !instalarDeps()) {
+        voltarZip(pendente, "instalar");
+        atualizacaoEmProva = null;
+      }
+    }
+  } catch (err) {
+    log(`Recuperando atualização interrompida (${err?.message || err})…`);
+    voltarZip(pendente, "interrompida");
+  }
 }
 subir();

@@ -33,7 +33,7 @@ appendFileSync(join(bin, "log"), "servidor " + versao + " sup=" + process.env.IN
 if (passo.atualizar) {
   const anterior = passo.anteriorFalso || spawnSync("git", ["rev-parse", "HEAD"], { cwd: raiz, encoding: "utf8" }).stdout.trim();
   spawnSync("git", ["reset", "--hard", passo.atualizar], { cwd: raiz });
-  writeFileSync(join(raiz, ".inhouse-update.json"), JSON.stringify({ anterior }));
+  writeFileSync(process.env.INHOUSE_UPDATE_MARCADOR, JSON.stringify({ protocolo: 1, tipo: "git", anterior }));
 }
 process.exit(passo.codigo);
 `;
@@ -56,6 +56,7 @@ process.exit(codigos[Math.min(n, codigos.length - 1)]);
 let base: string;
 let raiz: string;
 let bin: string;
+let marcadorPath: string;
 
 const git = (...args: string[]) =>
   spawnSync("git", args, { cwd: raiz, encoding: "utf8" }).stdout.trim();
@@ -82,6 +83,7 @@ function rodar(roteiro: unknown[], npmCodigos: number[] = [0]) {
     env: {
       ...process.env,
       INHOUSE_RAIZ: raiz,
+      INHOUSE_UPDATE_MARCADOR: marcadorPath,
       TESTE_BIN: bin,
       INHOUSE_SUPERVISOR_FILHO: JSON.stringify([process.execPath, join(bin, "filho.mjs")]),
       INHOUSE_SUPERVISOR_NPM: JSON.stringify([process.execPath, join(bin, "npm.mjs")]),
@@ -93,8 +95,7 @@ function rodar(roteiro: unknown[], npmCodigos: number[] = [0]) {
 }
 
 const marcador = () => {
-  const p = join(raiz, ".inhouse-update.json");
-  return existsSync(p) ? JSON.parse(readFileSync(p, "utf8")) : null;
+  return existsSync(marcadorPath) ? JSON.parse(readFileSync(marcadorPath, "utf8")) : null;
 };
 
 let v1: string;
@@ -105,6 +106,7 @@ beforeEach(() => {
   base = mkdtempSync(join(tmpdir(), "inhouse-sup-"));
   raiz = join(base, "inhouse");
   bin = join(base, "bin");
+  marcadorPath = join(base, "update.json");
   mkdirSync(raiz);
   mkdirSync(bin);
   writeFileSync(join(bin, "filho.mjs"), FILHO);
@@ -185,5 +187,55 @@ describe("supervisor do npm start", () => {
     expect(r.codigo).toBe(1);
     expect(git("rev-parse", "HEAD")).toBe(v1);
     expect(marcador()).toBeNull();
+  });
+
+  it("recupera marcador ZIP preparado, troca os arquivos e preserva configuração local", () => {
+    const temporaria = join(base, ".inhouse-update-zip");
+    const staging = join(temporaria, "extraido", "release");
+    const backup = join(base, ".inhouse-backup-zip");
+    mkdirSync(staging, { recursive: true });
+    writeFileSync(join(staging, "package.json"), '{"name":"inhouse","version":"0.3.0"}');
+    writeFileSync(join(staging, "package-lock.json"), '{"lock":1}');
+    writeFileSync(join(staging, "versao.txt"), "zip-nova\n");
+    writeFileSync(join(staging, "novo.txt"), "novo");
+    writeFileSync(join(raiz, ".env"), "SEGREDO=preservado");
+    writeFileSync(join(raiz, "antigo.txt"), "antigo");
+    writeFileSync(marcadorPath, JSON.stringify({
+      protocolo: 1, tipo: "zip", raiz, staging, backup, raizTemporaria: temporaria,
+      anterior: "0.2.0", nova: "0.3.0", fase: "preparado",
+    }));
+
+    const r = rodar([{ codigo: 0 }]);
+    expect(r.codigo).toBe(0);
+    expect(r.log).toEqual(["servidor zip-nova sup=1"]);
+    expect(readFileSync(join(raiz, ".env"), "utf8")).toBe("SEGREDO=preservado");
+    expect(readFileSync(join(raiz, "novo.txt"), "utf8")).toBe("novo");
+    expect(existsSync(join(raiz, "antigo.txt"))).toBe(false);
+    expect(marcador()).toMatchObject({ tipo: "zip", fase: "instalada" });
+  });
+
+  it("versão ZIP nova cai ao abrir → restaura arquivos e dados locais automaticamente", () => {
+    const temporaria = join(base, ".inhouse-update-zip");
+    const staging = join(temporaria, "extraido", "release");
+    const backup = join(base, ".inhouse-backup-zip");
+    mkdirSync(staging, { recursive: true });
+    writeFileSync(join(staging, "package.json"), '{"name":"inhouse","version":"0.3.0"}');
+    writeFileSync(join(staging, "package-lock.json"), '{"lock":1}');
+    writeFileSync(join(staging, "versao.txt"), "zip-com-defeito\n");
+    writeFileSync(join(staging, "novo.txt"), "novo");
+    writeFileSync(join(raiz, ".env"), "SEGREDO=preservado");
+    writeFileSync(join(raiz, "antigo.txt"), "antigo");
+    writeFileSync(marcadorPath, JSON.stringify({
+      protocolo: 1, tipo: "zip", raiz, staging, backup, raizTemporaria: temporaria,
+      anterior: "0.2.0", nova: "0.3.0", fase: "preparado",
+    }));
+
+    const r = rodar([{ codigo: 1 }, { codigo: 0 }]);
+    expect(r.codigo).toBe(0);
+    expect(r.log).toEqual(["servidor zip-com-defeito sup=1", "servidor v1 sup=1"]);
+    expect(readFileSync(join(raiz, ".env"), "utf8")).toBe("SEGREDO=preservado");
+    expect(readFileSync(join(raiz, "antigo.txt"), "utf8")).toBe("antigo");
+    expect(existsSync(join(raiz, "novo.txt"))).toBe(false);
+    expect(marcador()).toMatchObject({ tipo: "zip", resultado: "voltou", motivo: "abrir" });
   });
 });

@@ -1,9 +1,8 @@
 /**
  * Versão nova do próprio Inhouse: checar e atualizar sozinho.
  *
- * Só funciona quando a instalação é um clone git com `origin` (o caminho do
- * README e do setup). Degrada em silêncio para instalações por ZIP, o app de Mac
- * ou quando está offline — nunca derruba nada.
+ * Clones git seguem o branch atual. Instalações por ZIP seguem a release estável
+ * mais recente do GitHub. Offline degrada em silêncio e nunca derruba o app.
  *
  * Reinício: rodando sob o supervisor do `npm start` (scripts/iniciar.mjs, que
  * marca INHOUSE_SUPERVISOR=1), depois do `git pull` o servidor grava o commit de
@@ -11,11 +10,13 @@
  * as dependências se o package-lock mudou e sobe a versão nova — e volta para a de
  * antes se algo falhar. Sem supervisor (npm run dev), pede para fechar e abrir.
  */
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AplicarUpdateResult, UpdateInfo } from "../../shared/types.js";
 import { RunError, git, tryGit } from "./proc.js";
+import { buscarReleaseZip, prepararPacoteZip, type ReleaseZip } from "./updatePackage.js";
 
 /** Raiz do repositório do PRÓPRIO Inhouse (server/services/update.ts -> ../../). */
 const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
@@ -25,7 +26,7 @@ export const CODIGO_REINICIAR = 75;
  * Marcador da atualização (ignorado pelo git). Lido pelo supervisor e pelo boot.
  * INHOUSE_UPDATE_MARCADOR só para testes (não mexer no marcador da instalação real).
  */
-export const MARCADOR = process.env.INHOUSE_UPDATE_MARCADOR || join(REPO_ROOT, ".inhouse-update.json");
+export const MARCADOR = process.env.INHOUSE_UPDATE_MARCADOR || join(homedir(), ".inhouse", "update.json");
 /** Folga entre checagens pedidas pela página (cada uma faz um git fetch). */
 const FOLGA_CHECAR_MS = 5 * 60_000;
 
@@ -70,6 +71,7 @@ let emAndamento: Promise<AplicarUpdateResult> | null = null;
 let checando: Promise<UpdateInfo> | null = null;
 /** Aviso de "voltamos para a versão de antes", lido do marcador no boot. */
 let falha: string | undefined;
+let releaseZip: ReleaseZip | null = null;
 
 export function ultimoUpdate(): UpdateInfo {
   return { ...cache, iniciadoEm: INICIADO_EM, reiniciaSozinho: opcoes.supervisor(), ...(falha ? { falha } : {}) };
@@ -96,10 +98,7 @@ export async function checarUpdate(): Promise<UpdateInfo> {
 }
 
 async function checarAgora(): Promise<UpdateInfo> {
-  if (!(await ehRepoInhouse())) {
-    cache = { suportado: false, disponivel: false, atras: 0 };
-    return ultimoUpdate();
-  }
+  if (!(await ehRepoInhouse())) return checarZipAgora();
   const branch = await branchAtual();
   // A versão sai antes do fetch (que pode demorar com rede ruim): a página que
   // espera o reinício compara versões e não pode ficar esperando o fetch.
@@ -112,8 +111,30 @@ async function checarAgora(): Promise<UpdateInfo> {
     suportado: true,
     disponivel: atras > 0,
     atras,
+    tipo: "git",
     checadoEm: new Date().toISOString(),
     versao: curto(await headAtual()),
+  };
+  return ultimoUpdate();
+}
+
+async function checarZipAgora(): Promise<UpdateInfo> {
+  releaseZip = await buscarReleaseZip();
+  let versao: string | undefined;
+  try {
+    const pkg = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8")) as { version?: string };
+    versao = pkg.version;
+  } catch {
+    // instalação incompleta: não oferece update
+  }
+  cache = {
+    suportado: Boolean(versao),
+    disponivel: Boolean(releaseZip),
+    atras: releaseZip ? 1 : 0,
+    tipo: "zip",
+    versao,
+    ...(releaseZip ? { novaVersao: releaseZip.versao } : {}),
+    checadoEm: new Date().toISOString(),
   };
   return ultimoUpdate();
 }
@@ -149,7 +170,14 @@ export function lerResultadoAtualizacao(): void {
   } catch {
     // marcador ilegível: ignora
   }
-  rmSync(MARCADOR, { force: true });
+  // Marcador pendente pertence ao supervisor: ele ainda precisa do backup se a
+  // versão nova cair na janela de prova. Só resultados finais são consumidos.
+  try {
+    const m = JSON.parse(readFileSync(MARCADOR, "utf8")) as { resultado?: string };
+    if (m.resultado) rmSync(MARCADOR, { force: true });
+  } catch {
+    // ilegível: deixa o supervisor decidir; não apaga uma possível recuperação
+  }
 }
 
 /** Esconde o aviso de falha (a pessoa vai tentar de novo ou fechou o aviso). */
@@ -175,13 +203,6 @@ export function aplicarUpdate(): Promise<AplicarUpdateResult> {
 
 async function aplicarAgora(): Promise<AplicarUpdateResult> {
   if (checando) await checando.catch(() => undefined);
-  if (!(await ehRepoInhouse())) {
-    return {
-      ok: false,
-      codigo: "sem_suporte",
-      mensagem: "Este InHouse não foi instalado de um jeito que se atualiza sozinho. Peça para quem instalou baixar a versão nova.",
-    };
-  }
   const ocupado = opcoes.ocupacoes();
   if (ocupado.length > 0) {
     return {
@@ -190,6 +211,7 @@ async function aplicarAgora(): Promise<AplicarUpdateResult> {
       mensagem: `O InHouse está no meio de um trabalho agora (${ocupado.join(", ")}). Espere terminar e clique em Atualizar agora de novo — assim nada se perde.`,
     };
   }
+  if (!(await ehRepoInhouse())) return aplicarZipAgora();
   const sujo = await tryGit(REPO_ROOT, "status", "--porcelain");
   if (sujo && sujo.trim().length > 0) {
     return {
@@ -235,7 +257,7 @@ async function aplicarAgora(): Promise<AplicarUpdateResult> {
   }
 
   try {
-    writeFileSync(MARCADOR, JSON.stringify({ anterior, em: new Date().toISOString() }));
+    gravarMarcador({ protocolo: 1, tipo: "git", anterior, em: new Date().toISOString() });
   } catch {
     // sem marcador o supervisor reinicia igual, só não sabe para onde voltar
   }
@@ -243,6 +265,86 @@ async function aplicarAgora(): Promise<AplicarUpdateResult> {
   // Sem checar de novo: este servidor (código antigo) continua dizendo a versão
   // de antes até sair, e a página só comemora quando OUTRO servidor responder.
   return { ok: true, reiniciar: true, instalarDeps, versaoAntes: curto(anterior), mensagem: "Reiniciando o InHouse…" };
+}
+
+function gravarMarcador(valor: unknown): void {
+  mkdirSync(dirname(MARCADOR), { recursive: true });
+  const tmp = `${MARCADOR}.tmp-${process.pid}`;
+  writeFileSync(tmp, JSON.stringify(valor));
+  renameSync(tmp, MARCADOR);
+}
+
+async function aplicarZipAgora(): Promise<AplicarUpdateResult> {
+  if (!opcoes.supervisor()) {
+    return {
+      ok: false,
+      codigo: "sem_suporte",
+      mensagem:
+        "Feche e abra o InHouse uma vez para ativar a atualização automática. Depois, clique em Atualizar agora de novo.",
+    };
+  }
+  const release = releaseZip ?? (await buscarReleaseZip());
+  if (!release) {
+    return {
+      ok: false,
+      codigo: "falha_download",
+      mensagem: "Não consegui confirmar a versão nova. Confira a internet e tente de novo. Seu InHouse continua igual.",
+    };
+  }
+  try {
+    const preparado = await prepararPacoteZip(release);
+    const atual = (() => {
+      try {
+        return (JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8")) as { version?: string }).version;
+      } catch {
+        return undefined;
+      }
+    })();
+    gravarMarcador({
+      protocolo: 1,
+      tipo: "zip",
+      raiz: resolve(REPO_ROOT),
+      staging: preparado.staging,
+      backup: preparado.backup,
+      raizTemporaria: preparado.raizTemporaria,
+      anterior: atual,
+      nova: release.versao,
+      instalarDeps: preparado.instalarDeps,
+      fase: "preparado",
+      em: new Date().toISOString(),
+    });
+    falha = undefined;
+    return {
+      ok: true,
+      reiniciar: true,
+      instalarDeps: preparado.instalarDeps,
+      versaoAntes: atual,
+      mensagem: "Reiniciando o InHouse…",
+    };
+  } catch (err) {
+    const codigoErro = (valor: unknown): string | undefined => {
+      if (!valor || typeof valor !== "object") return undefined;
+      const e = valor as { code?: unknown; cause?: unknown };
+      return typeof e.code === "string" ? e.code : codigoErro(e.cause);
+    };
+    const codigo =
+      codigoErro(err) === "EACCES" || codigoErro(err) === "EPERM"
+        ? "permissao_negada"
+        : err instanceof Error && err.message === "pacote_invalido"
+          ? "pacote_invalido"
+          : "falha_download";
+    console.error(`[update] pacote ZIP falhou: ${err instanceof Error ? err.message : String(err)}`);
+    return {
+      ok: false,
+      codigo,
+      mensagem:
+        codigo === "pacote_invalido"
+          ? "A versão baixada não passou na conferência de segurança. Seu InHouse continua igual. Tente de novo mais tarde."
+          : codigo === "permissao_negada"
+            ? "O InHouse não tem permissão para trocar arquivos nesta pasta. Mova a pasta do InHouse para Documentos e tente de novo. Seu InHouse continua igual."
+            : "Não deu para baixar a versão nova. Confira se a internet está funcionando e tente de novo. Seu InHouse continua igual.",
+    };
+  }
 }
 
 /** Sai com o código de reinício um instante depois (dá tempo da resposta chegar). */
@@ -259,4 +361,5 @@ export function _zerarParaTestes(): void {
   checando = null;
   reinicioAgendado = false;
   falha = undefined;
+  releaseZip = null;
 }

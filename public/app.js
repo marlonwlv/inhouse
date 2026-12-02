@@ -1332,7 +1332,7 @@ function renderUpdateBanner() {
   } else if (u.disponivel && !updateAdiado()) {
     el.className = "update-banner";
     html = `<span class="ub-ico">${ICO_UPDATE}</span>
-      <div class="ub-txt"><b>Tem uma versão nova do InHouse com correções.</b> Clique para atualizar — leva menos de 1 minuto.</div>
+      <div class="ub-txt"><b>Tem uma versão nova do InHouse.</b> Atualize agora para receber correções e melhorias.</div>
       <div class="ub-acts">
         <button type="button" class="btn ub-go" data-act="aplicar-update">Atualizar agora</button>
         <button type="button" class="btn ghost ub-later" data-act="update-depois" title="Esconde este aviso por 4 horas">Depois</button>
@@ -1353,7 +1353,7 @@ function renderUpdateBanner() {
 
 /* Janela de progresso (modal; não fecha no Esc enquanto está trabalhando). */
 const UPD_PASSOS = [
-  ["baixando", "Baixando a versão nova"],
+  ["baixando", "Baixando e conferindo a versão nova"],
   ["instalando", "Instalando as peças novas"],
   ["reiniciando", "Reiniciando o InHouse"],
 ];
@@ -1369,6 +1369,8 @@ function renderUpdateDialog() {
     dlg = document.createElement("dialog");
     dlg.id = "update-dialog";
     dlg.className = "update-dialog";
+    dlg.setAttribute("aria-labelledby", "update-dialog-title");
+    dlg.setAttribute("aria-busy", "true");
     dlg.addEventListener("cancel", (e) => {
       // Esc só fecha quando não há nada rodando.
       if (["baixando", "instalando", "reiniciando", "demorando"].includes(state.atualizando?.fase)) e.preventDefault();
@@ -1384,14 +1386,14 @@ function renderUpdateDialog() {
     .map(([k, txt], i) => {
       const st = idx < 0 ? "" : i < idx ? "feito" : i === idx ? "agora" : "";
       const ico = st === "feito" ? "✓" : st === "agora" ? `<span class="spinner"></span>` : "";
-      return `<li class="${st}"><span class="ud-ico">${ico}</span>${esc(txt)}</li>`;
+      return `<li class="${st}"${st === "agora" ? ' role="status" aria-live="polite"' : ""}><span class="ud-ico" aria-hidden="true">${ico}</span>${esc(txt)}</li>`;
     })
     .join("")}</ol>`;
   let corpo = "";
   if (a.fase === "erro") {
     const tarefa = a.codigo === "tarefa_rodando";
-    corpo = `<div class="ud-head ${tarefa ? "" : "ruim"}"><span class="ud-big">${tarefa ? "⏳" : "!"}</span>
-        <h3>${tarefa ? "Espere a tarefa terminar" : "Não deu para atualizar"}</h3></div>
+    corpo = `<div class="ud-head ${tarefa ? "" : "ruim"}"><span class="ud-big" aria-hidden="true">${tarefa ? "⏳" : "!"}</span>
+        <h3 id="update-dialog-title" tabindex="-1">${tarefa ? "Espere este trabalho terminar" : "Não deu para atualizar"}</h3></div>
       <p>${esc(a.mensagem || "Algo deu errado.")}</p>
       ${tarefa || a.voltou ? "" : `<p class="ud-calma">Seu InHouse continua funcionando na versão de antes.</p>`}
       <div class="dlg-acts">
@@ -1399,7 +1401,7 @@ function renderUpdateDialog() {
         ${a.codigo === "pasta_mexida" || a.codigo === "sem_suporte" ? "" : `<button type="button" class="btn primary" data-act="update-tentar">Tentar de novo</button>`}
       </div>`;
   } else if (a.fase === "manual") {
-    corpo = `<div class="ud-head"><span class="ud-big">✓</span><h3>Versão nova baixada</h3></div>
+    corpo = `<div class="ud-head"><span class="ud-big" aria-hidden="true">✓</span><h3 id="update-dialog-title" tabindex="-1">Versão nova baixada</h3></div>
       <p>Falta só um passo para começar a usar:</p>
       <ol class="ud-manual">
         <li>Feche a <b>janela preta</b> do InHouse (é a janela do Terminal que fica aberta enquanto você usa).</li>
@@ -1409,27 +1411,31 @@ function renderUpdateDialog() {
       <div class="dlg-acts"><button type="button" class="btn primary" data-act="update-fechar">Entendi</button></div>`;
   } else {
     const demorando = a.fase === "demorando";
-    corpo = `<div class="ud-head"><span class="ud-big">${ICO_UPDATE}</span><h3>Atualizando o InHouse</h3></div>
+    corpo = `<div class="ud-head"><span class="ud-big" aria-hidden="true">${ICO_UPDATE}</span><h3 id="update-dialog-title" tabindex="-1">Atualizando o InHouse</h3></div>
       ${lista}
       <p class="ud-calma">${
         demorando
           ? "Está demorando mais que o normal. Olhe a <b>janela preta</b> do InHouse: se ela fechou, abra o InHouse de novo pelo ícone. Se ela ainda mostra mensagens, espere mais um pouco."
           : a.instalarDeps
-            ? "Pode levar até 2 minutos. <b>Não feche esta página nem a janela preta do InHouse.</b> A página volta sozinha quando terminar."
-            : "Leva menos de 1 minuto. <b>Não feche esta página nem a janela preta do InHouse.</b> A página volta sozinha quando terminar."
+            ? "Pode levar alguns minutos. <b>Não feche esta página nem a janela do InHouse.</b> A página volta sozinha quando terminar."
+            : "Pode levar alguns minutos. <b>Não feche esta página nem a janela do InHouse.</b> A página volta sozinha quando terminar."
       }</p>`;
   }
   if (dlg.dataset.html !== corpo) {
     dlg.innerHTML = corpo;
     dlg.dataset.html = corpo;
   }
-  if (!dlg.open) dlg.showModal();
+  if (!dlg.open) {
+    dlg.showModal();
+    dlg.querySelector("h3")?.focus({ preventScroll: true });
+  }
 }
 
 function mostrarAtualizacaoPronta() {
   const dlg = document.createElement("dialog");
   dlg.className = "update-dialog";
-  dlg.innerHTML = `<div class="ud-head bom"><span class="ud-big">✓</span><h3>Pronto! InHouse atualizado.</h3></div>
+  dlg.setAttribute("aria-labelledby", "update-success-title");
+  dlg.innerHTML = `<div class="ud-head bom"><span class="ud-big" aria-hidden="true">✓</span><h3 id="update-success-title">Pronto! InHouse atualizado.</h3></div>
     <p>Você já está usando a versão nova, com as correções mais recentes. Suas tarefas e projetos continuam todos aqui.</p>
     <div class="dlg-acts"><button type="button" class="btn primary" autofocus>Continuar</button></div>`;
   dlg.querySelector("button").addEventListener("click", () => dlg.close());
@@ -1443,6 +1449,8 @@ function fecharAtualizacao() {
   sessionStorage.removeItem(UPD_ESPERA_KEY);
   renderUpdateDialog();
   renderUpdatePill();
+  state.updateFocus?.focus?.({ preventScroll: true });
+  state.updateFocus = null;
 }
 
 function setFaseAtualizacao(patch) {
@@ -1463,6 +1471,7 @@ async function postSilencioso(path) {
 async function atualizarAgora() {
   if (state.atualizando && state.atualizando.fase !== "erro") return;
   // Trava ANTES do primeiro await: clique duplo não dispara dois pedidos.
+  state.updateFocus = document.activeElement;
   setFaseAtualizacao({ fase: "baixando", instalarDeps: false, mensagem: "", codigo: undefined, voltou: false });
   if (state.update?.falha) await postSilencioso("/api/update/limpar-falha");
   state.update = { ...state.update, falha: undefined };

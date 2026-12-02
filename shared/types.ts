@@ -282,19 +282,22 @@ export type TranscriptItem =
   | { kind: "tool"; op: "+" | "✎" | "$" | "?"; label: string; detail?: string; at: string }
   | { kind: "system"; text: string; at: string }; // mudanças de passo, gates, etc.
 
-/** Estado do aviso de versão nova do próprio Inhouse (via git). */
+/** Estado do aviso de versão nova do próprio Inhouse (clone git ou instalação ZIP). */
 export interface UpdateInfo {
-  /** É um clone git com origin? (senão, não dá para checar/atualizar) */
+  /** Esta instalação pode checar/atualizar. */
   suportado: boolean;
   /** Há commits novos em origin? */
   disponivel: boolean;
   /** Quantos commits atrás do origin. */
   atras: number;
+  tipo?: "git" | "zip";
   checadoEm?: string;
   /** Quando este servidor subiu: muda a cada reinício (a UI percebe que reiniciou). */
   iniciadoEm?: string;
   /** Commit em que o InHouse está rodando (curto) — a UI compara antes/depois do reinício. */
   versao?: string;
+  /** Release que será instalada no fluxo ZIP. */
+  novaVersao?: string;
   /** Rodando sob o supervisor do `npm start`: dá para reiniciar sozinho depois de atualizar. */
   reiniciaSozinho?: boolean;
   /** A última atualização não deu certo e voltamos para a versão de antes (texto leigo). */
@@ -306,12 +309,12 @@ export interface AplicarUpdateResult {
   ok: boolean;
   mensagem: string;
   /** Motivo da recusa/falha, para a UI escolher o texto e os botões. */
-  codigo?: "sem_suporte" | "tarefa_rodando" | "pasta_mexida" | "falha_download";
+  codigo?: "sem_suporte" | "tarefa_rodando" | "pasta_mexida" | "falha_download" | "pacote_invalido" | "permissao_negada";
   /** O servidor vai sair agora e o supervisor sobe a versão nova. */
   reiniciar?: boolean;
   /** As dependências mudaram: o reinício inclui um npm install (demora mais). */
   instalarDeps?: boolean;
-  /** Commit de antes (curto). */
+  /** Commit curto ou versão semântica de antes. */
   versaoAntes?: string;
 }
 
