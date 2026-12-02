@@ -25,7 +25,7 @@ testa e abre um Pull Request. Você só aprova nos pontos que importam.
 Ferramentas de IA que constroem apps ou usam uma **chave de API que você paga por token**,
 ou mandam o seu código para um servidor de terceiros. O Inhouse faz diferente:
 
-- 🔒 **Roda com a _sua_ assinatura do Claude.** Ele orquestra o binário `claude` que já está
+- 🔒 **Roda com a _sua_ assinatura do Claude.** Ele usa o login do Claude Code que já está
   na sua máquina — nunca uma API key. Nada sai do seu computador além da conversa com o Claude.
 - 🗣️ **Tudo em português, sem terminal.** Você descreve a tarefa numa frase. Quem usa não
   precisa saber o que é branch, worktree ou PR.
@@ -85,7 +85,7 @@ npm start
 
 | | |
 |---|---|
-| **Sua assinatura, nunca API key** | O SDK aponta para o `claude` da máquina; o ambiente é servido sem `ANTHROPIC_API_KEY`. |
+| **Sua assinatura, nunca API key** | O SDK usa seu binário nativo versionado e o login local do Claude; o ambiente é servido sem `ANTHROPIC_API_KEY`. |
 | **Espaços isolados** | Cada tarefa é um `git worktree` — a palavra nunca aparece na interface. |
 | **Publicar = Pull Request** | Em repositórios com origin, publicar empurra a branch e abre um PR; nunca mexe no `main`. |
 | **Preview genérico** | Convenção + configuração + o agente descobrindo a receita + degradação graciosa. |
@@ -94,8 +94,8 @@ npm start
 ## Arquitetura
 
 Servidor **Node 24 + TypeScript (ESM)** com Express + SSE, UI **vanilla** (sem build), estado
-em `state.json` + transcripts JSONL. O Claude entra via `@anthropic-ai/claude-agent-sdk`
-apontando para o binário `claude` local. Os detalhes e as decisões estão em
+em `state.json` + transcripts JSONL. O Claude entra via `@anthropic-ai/claude-agent-sdk`,
+com o binário nativo da mesma versão do SDK e o login local da pessoa. Os detalhes e as decisões estão em
 **[`ARCHITECTURE.md`](ARCHITECTURE.md)**.
 
 ```bash

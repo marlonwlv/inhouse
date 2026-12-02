@@ -30,10 +30,9 @@ const PHASE_TIMEOUT_MS = 60 * 60 * 1000;
 const phaseAborts = new Map<string, AbortController>();
 
 /**
- * Tentativas de (re)spawn do CLI. O binário nativo do Claude Code se auto-atualiza
- * (troca o arquivo em ~/.local/share/claude/versions e repointa o symlink). Se o
- * spawn cai bem nessa janela, o processo nem inicia — é uma corrida transitória,
- * não um defeito. Nesse caso re-tentamos, com backoff exponencial + jitter (o jitter
+ * Tentativas de (re)spawn do CLI nativo do SDK. Falhas de lançamento podem ser
+ * transitórias (antivírus/indexador segurando o arquivo, ETXTBSY ou falta momentânea
+ * de recursos). Nesse caso re-tentamos, com backoff exponencial + jitter (o jitter
  * evita "thundering herd" quando várias tarefas re-tentam em lockstep).
  */
 const SPAWN_MAX_ATTEMPTS = 5;
@@ -48,8 +47,7 @@ function spawnBackoffMs(attempt: number): number {
 
 /**
  * Erro de LANÇAMENTO do processo (não de execução): o binário existe mas o spawn
- * falhou — típico quando o auto-update está trocando o arquivo naquele instante.
- * Só esses casos são seguros para re-tentar (o CLI nem chegou a rodar).
+ * falhou. Só esses casos são seguros para re-tentar (o CLI nem chegou a rodar).
  */
 function isSpawnLaunchError(detail: string): boolean {
   return /exists but failed to launch|Failed to spawn Claude Code|\bETXTBSY\b|\bEAGAIN\b/i.test(detail);
@@ -192,8 +190,7 @@ export async function runPhase(opts: RunPhaseOpts): Promise<PhaseResult> {
   // Modo debug: responde instantâneo com as linhas-marcador (ver server/debug).
   if (isFakeModelActive()) return fakeRunPhase(opts);
 
-  const exe = claudePath();
-  if (!exe) {
+  if (!claudePath()) {
     return {
       finalText: "",
       success: false,
@@ -261,7 +258,12 @@ export async function runPhase(opts: RunPhaseOpts): Promise<PhaseResult> {
     cwd: opts.cwd,
     permissionMode: opts.permissionMode,
     resume: opts.resume,
-    pathToClaudeCodeExecutable: exe,
+    // Não force aqui o caminho do CLI global detectado por claudePath(). O
+    // Agent SDK traz um binário nativo da mesma versão e sabe selecionar o
+    // pacote da plataforma. Forçar o alvo interno de um shim npm mistura duas
+    // cadências (CLI global × SDK) e quebrou no Windows quando o Claude 2.1.334
+    // mudou o shim para bin/claude.exe. O CLI global continua sendo a fonte de
+    // status/login; a fase usa o runtime acoplado ao SDK.
     env: { ...claudeEnv(), ...opts.extraEnv },
     settingSources: opts.settingSources ?? ["project"],
     mcpServers: opts.mcpServers,
@@ -432,7 +434,7 @@ export async function runPhase(opts: RunPhaseOpts): Promise<PhaseResult> {
         if (attempt < SPAWN_MAX_ATTEMPTS && nadaAconteceu && isSpawnLaunchError(detail)) {
           console.warn(
             `[runner] spawn do Claude Code falhou (tentativa ${attempt}/${SPAWN_MAX_ATTEMPTS}, task ${opts.taskId}) — ` +
-              `o binário pode estar sendo atualizado; retentando. detalhe: ${detail}`,
+              `falha transitória antes do processo iniciar; retentando. detalhe: ${detail}`,
           );
           apiError = undefined;
           stderrTail = "";

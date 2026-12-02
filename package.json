@@ -18,7 +18,7 @@
     "smoke": "node scripts/smoke.mjs"
   },
   "dependencies": {
-    "@anthropic-ai/claude-agent-sdk": "^0.3.0",
+    "@anthropic-ai/claude-agent-sdk": "0.3.334",
     "express": "^4.21.0",
     "zod": "^4.0.0"
   },

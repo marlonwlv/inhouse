@@ -26,7 +26,11 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
 }));
 vi.mock("../server/config.js", async (importOriginal) => {
   const orig = await importOriginal<typeof import("../server/config.js")>();
-  return { ...orig, claudePath: () => "/fake/claude", claudeEnv: () => ({}) };
+  return {
+    ...orig,
+    claudePath: () => "C:\\Users\\User\\AppData\\Local\\nod\\node\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe",
+    claudeEnv: () => ({}),
+  };
 });
 vi.mock("../server/store.js", () => ({ transcriptAppend: () => {}, getTask: () => undefined }));
 vi.mock("../server/events.js", () => ({ broadcast: () => {}, addClient: () => {} }));
@@ -66,6 +70,20 @@ afterEach(() => {
 });
 
 describe("runPhase", () => {
+  it("não força no SDK o alvo interno do claude.cmd global", async () => {
+    let captured: Options | undefined;
+    setQuery(async function* (props) {
+      captured = props.options;
+      yield initMsg;
+      yield resultMsg("ok");
+    });
+
+    const r = await runPhase({ taskId: "t-sdk-bin", cwd: "/tmp", prompt: "x", permissionMode: "default" });
+
+    expect(r.success).toBe(true);
+    expect(captured && "pathToClaudeCodeExecutable" in captured).toBe(false);
+  });
+
   it("extrai métricas do result do SDK (custo/turnos/tokens/negações)", async () => {
     setQuery(async function* () {
       yield initMsg;
@@ -221,14 +239,14 @@ describe("runPhase", () => {
     expect(r.timedOut).toBe(true);
   });
 
-  it("re-tenta o spawn quando o binário nativo falha ao lançar (corrida de auto-update) e conclui", async () => {
+  it("re-tenta uma falha transitória de spawn antes do processo iniciar e conclui", async () => {
     vi.useFakeTimers();
     let calls = 0;
     setQuery(async function* () {
       calls++;
       if (calls === 1) {
         throw new Error(
-          "Claude Code native binary at /fake/claude exists but failed to launch. This usually means…",
+          "Claude Code native binary at C:\\sdk\\claude.exe exists but failed to launch. This usually means…",
         );
       }
       yield initMsg;
@@ -294,7 +312,7 @@ describe("runPhase", () => {
     setQuery(async function* () {
       calls++;
       yield initMsg; // sessão iniciou: re-rodar deixaria de ser idempotente
-      throw new Error("Claude Code native binary at /fake/claude exists but failed to launch.");
+      throw new Error("Claude Code native binary at C:\\sdk\\claude.exe exists but failed to launch.");
     });
     const r = await runPhase({ taskId: "t-started", cwd: "/tmp", prompt: "x", permissionMode: "default" });
     expect(calls).toBe(1); // não re-tentou, apesar da mensagem de spawn

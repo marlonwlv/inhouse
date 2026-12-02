@@ -69,7 +69,7 @@ Seus apps ficam em `C:\Users\<você>\Inhouse` e o estado do Inhouse em `C:\Users
 ## Para quem é técnico
 
 - `npm run dev`, `npm run dev:fake`, `npm start`, `npm test` e `npm run smoke` funcionam igual em PowerShell, cmd e Git Bash.
-- Onde o Inhouse procura o Claude: `INHOUSE_CLAUDE_PATH`, depois `where claude` (prefere `claude.exe`), depois `%USERPROFILE%\.local\bin\claude.exe` e `%APPDATA%\npm\claude.cmd`. O `claude.cmd` do npm é traduzido para o `cli.js` dele, que o SDK roda com o Node.
+- Onde o Inhouse procura o CLI global para conferir versão e login: `INHOUSE_CLAUDE_PATH`, depois `where claude` (prefere `claude.exe`), depois `%USERPROFILE%\.local\bin\claude.exe` e `%APPDATA%\npm\claude.cmd`. As tarefas usam o binário nativo que vem na mesma versão do Agent SDK; assim uma atualização do CLI global não troca o runtime do SDK por baixo do InHouse.
 - `npm`, `npx`, `pnpm` (via corepack) e `.bin\*.cmd` rodam por `cmd.exe /d /s /c` com escape, sem `shell: true`.
 - Receitas de preview (`cmd` e `setup` no `inhouse.config.json`) rodam no **Git Bash**, então a mesma receita vale no Mac e no Windows. O Git Bash é achado por `CLAUDE_CODE_GIT_BASH_PATH` ou ao lado do `git.exe`. Sem ele, a receita cai no `cmd.exe` e o log do preview avisa.
 - Encerrar o preview derruba a árvore de processos inteira com `taskkill /T /F`.

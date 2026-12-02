@@ -1,16 +1,17 @@
 # Inhouse — Arquitetura
 
 **O que é**: app builder local (conductor + lovable). Servidor Node/TS local + UI web
-(vanilla JS, sem build step). Fala com o Claude através do **Claude Code genuíno da máquina**
-(`~/.local/bin/claude`, login/subscription de cada usuário) via **Agent SDK** com
-`pathToClaudeCodeExecutable` — nunca API key.
+(vanilla JS, sem build step). Fala com o Claude pelo **Agent SDK**, usando o binário nativo
+versionado junto do SDK e o login/subscription local de cada usuário — nunca API key. O CLI
+global (`~/.local/bin/claude` ou equivalente) fica separado e serve para status, versão e login.
 
 ## Decisões travadas (não renegociar sem motivo forte)
 
 1. **Sem API key.** `env` passado ao SDK SEMPRE remove `ANTHROPIC_API_KEY` e `ANTHROPIC_AUTH_TOKEN`
    (padrão vibe-kanban). Auth vem do login do CLI (Keychain/~/.claude).
-2. **Agent SDK, não spawn manual.** O CLI local é 2.1.222 e NÃO tem `--permission-prompt-tool`;
-   o SDK cuida do protocolo de controle. `canUseTool` → fluxo de aprovação da UI.
+2. **Agent SDK, não spawn manual.** O SDK cuida do protocolo de controle e escolhe seu próprio
+   pacote nativo, da mesma versão; nunca apontamos `pathToClaudeCodeExecutable` para o CLI global,
+   cuja atualização tem cadência independente. `canUseTool` → fluxo de aprovação da UI.
    A API exata do SDK deve ser lida de `node_modules/@anthropic-ai/claude-agent-sdk/*.d.ts`
    (fonte de verdade, não memória).
 3. **`settingSources: ["project"]`** — carrega CLAUDE.md/settings do projeto (regras do projeto),
@@ -68,7 +69,7 @@ espec → plano → aprovacao(H) → execucao → verificacoes → teste(H) → 
 - `server/workflow/machine.ts` + `phases.ts` — orquestra a esteira usando A+B. Dono: Agente C.
 - `server/api/routes.ts` + `server/index.ts` + `server/store.ts` + `server/events.ts`
   + `server/config.ts`. Dono: Agente C.
-- `server/platform.ts` — diferenças de SO (achar o claude, montar comando, matar árvore, shell
+- `server/platform.ts` — diferenças de SO (achar o CLI global para status/login, montar comando, matar árvore, shell
   das receitas, rename com retry). Funções puras testadas simulando win32 em `test/platform.test.ts`.
 - `public/` — UI. Dono: Agente D.
 - `templates/app-starter/` — template embutido (Vite+React+TS + CLAUDE.md do template).
