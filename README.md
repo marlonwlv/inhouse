@@ -76,8 +76,9 @@ npm start
 **Atualizar agora**. Ele baixa a versão nova, instala as dependências se mudaram e reinicia
 sozinho — a página volta já atualizada. Se algo falhar, o InHouse volta para a versão de antes.
 Isso funciona porque o `npm start` roda um pequeno supervisor (`scripts/iniciar.mjs`) que
-sobe o servidor de novo; detalhes em
-[`docs/plans/features/atualizar-sozinho.md`](docs/plans/features/atualizar-sozinho.md).
+sobe o servidor de novo. Funciona tanto para clones git quanto para pastas baixadas por ZIP;
+detalhes em [`atualizar-sozinho.md`](docs/plans/features/atualizar-sozinho.md) e
+[`atualizacao-nativa-zip.md`](docs/plans/features/atualizacao-nativa-zip.md).
 
 ## O que dá para fazer
 

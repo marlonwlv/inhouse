@@ -1,6 +1,6 @@
 # Atualização nativa para instalações por ZIP
 
-> **Categoria:** features · **Data:** 2026-12-02 · **Status:** Em andamento
+> **Categoria:** features · **Data:** 2026-12-02 · **Status:** Em andamento · **PR:** [#21](https://github.com/marlonwlv/inhouse/pull/21)
 
 ## Contexto
 
@@ -73,19 +73,19 @@ do app, quando existirem.
 
 ## Critérios de aceite
 
-- [ ] ZIP da versão atual detecta uma release estável posterior e mostra o aviso.
-- [ ] ZIP atualizado preserva `~/.inhouse`, `~/Inhouse`, configurações globais, tarefas,
+- [x] ZIP da versão atual detecta uma release estável posterior e mostra o aviso.
+- [x] ZIP atualizado preserva `~/.inhouse`, `~/Inhouse`, configurações globais, tarefas,
       transcrições, anexos e arquivos locais explicitamente suportados.
-- [ ] Clone git mantém o comportamento do PR #20 sem regressão.
-- [ ] Atualização é recusada enquanto existir tarefa/clone/install em andamento.
+- [x] Clone git mantém o comportamento do PR #20 sem regressão.
+- [x] Atualização é recusada enquanto existir tarefa/clone/install em andamento.
 - [ ] Windows e macOS passam por download, extração, troca, reinstalação e reinício usando apenas
       ferramentas disponíveis no setup suportado.
 - [ ] Lançadores continuam executáveis depois da troca (`inhouse.command` no macOS e
       `inhouse.cmd`/PowerShell no Windows).
 - [ ] Falhas injetadas em download, pacote, rename, npm install e primeiro boot restauram a versão
       anterior automaticamente; falha de rollback produz orientação honesta.
-- [ ] A UI volta após o restart e mostra sucesso somente quando `iniciadoEm` e versão mudaram.
-- [ ] Testes focados, typecheck, smoke e suíte completa passam; CI cobre Windows, macOS e Linux.
+- [x] A UI volta após o restart e mostra sucesso somente quando `iniciadoEm` e versão mudaram.
+- [x] Testes focados, typecheck, smoke e suíte completa passam; CI cobre Windows, macOS e Linux.
 
 ## Testes
 
@@ -113,8 +113,9 @@ ZIP em andamento sempre mantém a pasta anterior até o health check terminar.
 
 ## Arquivos principais
 
-- `server/services/update.ts`, `server/api/routes.ts`, `server/index.ts`, `shared/types.ts`
-- `scripts/iniciar.mjs` e novos helpers Node puros em `scripts/update/`
+- `server/services/update.ts`, `server/services/updatePackage.ts`, `server/api/routes.ts`,
+  `server/index.ts`, `shared/types.ts`
+- `scripts/iniciar.mjs`
 - `inhouse.command`, `inhouse.cmd`, `public/{index.html,app.js,styles.css}`
 - `test/update.test.ts`, `test/supervisor.test.ts`, testes de pacote ZIP e `.github/workflows/ci.yml`
 

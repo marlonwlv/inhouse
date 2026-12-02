@@ -20,7 +20,7 @@ Cada plano abre com um cabeçalho: **título · categoria · data (YYYY-MM-DD) �
 - [Primeira versão para o Product Designer testar](release/primeira-versao-product-designer.md) — handoff da v1 testável (Mac, seu-monorepo real). **Status: Concluído** (2026-08-06).
 
 ### features
-- [Atualização nativa para instalações por ZIP](features/atualizacao-nativa-zip.md) — detecta releases, baixa e troca o app com preservação de dados, reinício e rollback no Windows e macOS, reaproveitando o updater git do PR #20. **Status: Em andamento** (2026-12-02).
+- [Atualização nativa para instalações por ZIP](features/atualizacao-nativa-zip.md) — detecta releases, baixa e troca o app com preservação de dados, reinício e rollback no Windows e macOS, reaproveitando o updater git do PR #20. **Status: Em andamento** (2026-12-02, [PR #21](https://github.com/marlonwlv/inhouse/pull/21)).
 - [Eval de Experiência](features/eval-de-experiencia.md) — captura/lembra/ranqueia atritos sozinho (métricas + Claude-juiz + aprendizados). **Status: Concluído** (2026-08-06).
 - [Próximas melhorias](features/proximas-melhorias.md) — aviso de versão nova, setup guiado do repo, arquivar tarefas e esteira de plano em fases (Plano→aprovação→Detalhamento→Protótipo). **Status: Concluído** (2026-08-06).
 - [Preview confiável](features/preview-confiavel.md) — o agente prepara e exercita o preview no fim das Verificações; o usuário só vê preview funcionando no "Seu teste" (health-check por rota + receita com setup/healthPaths). **Status: Concluído (Fase 1)** (2026-08-06).
