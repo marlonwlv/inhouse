@@ -3,7 +3,7 @@
 #
 #   1. Node 24: usa o do computador; se não houver, baixa o Node portátil oficial
 #      (nodejs.org), confere o SHA-256 e guarda em %USERPROFILE%\.inhouse\ferramentas\node.
-#   2. Dependências do InHouse (npm install), só quando o package-lock mudou.
+#   2. Dependências do InHouse (npm ci), só quando o package-lock mudou.
 #   3. Git (com Git Bash), Claude Code e GitHub CLI: server/setup/cli.ts instalar.
 #   4. Abre o InHouse; o login do Claude e o nome no Git ficam na tela de preparo.
 #
@@ -144,10 +144,14 @@ if ($depsOk) {
 } elseif ($Verificar) {
   Falha 'Faltam as dependências do InHouse.'; Terminar 1
 } elseif ($Simular) {
-  Info 'Rodaria: npm install (dependências do InHouse)'
+  Info 'Rodaria: npm ci (dependências do InHouse)'
 } else {
   Passo 'Instalando as dependências do InHouse (uns 2 minutos)…'
-  & npm install --include=dev --no-audit --no-fund --loglevel=error
+  # npm ci instala exatamente o package-lock e nunca o reescreve (um npm de outra
+  # versão reescrevia o lock e o botão Atualizar travava). npm install só se o lock
+  # não bater com o package.json.
+  & npm ci --include=dev --no-audit --no-fund --loglevel=error
+  if ($LASTEXITCODE -ne 0) { & npm install --include=dev --no-audit --no-fund --loglevel=error }
   if ($LASTEXITCODE -ne 0) { Falha 'A instalação das dependências falhou. Confira a internet e tente de novo.'; Terminar 1 }
   Set-Content -NoNewline -Encoding ascii -Path $marca -Value $hashDeps
   Ok 'Dependências do InHouse'
