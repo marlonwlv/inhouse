@@ -12,6 +12,7 @@ import { isFakeModelActive } from "../debug/flag.js";
 import { broadcast } from "../events.js";
 import { transcriptAppend } from "../store.js";
 import { timeoutVerificacoesMs } from "../workflow/config.js";
+import { acquire, limiteInfo } from "./limiter.js";
 import { lastLines } from "./proc.js";
 import {
   ColetorFalhas,
@@ -111,15 +112,32 @@ export async function runGates(
   }
 
   const timeoutMs = opts.timeoutMs ?? timeoutVerificacoesMs(worktreePath, opts.pastaPrincipal);
+  const gates = detectGates(worktreePath);
+  if (gates.length === 0) return [];
+  // Vários espaços verificando ao mesmo tempo derrubam a máquina e deixam os
+  // testes instáveis: espera a vez (a espera não conta no limite de tempo).
+  const fila = limiteInfo("verificacoes");
+  if (fila.emUso >= fila.max) {
+    avisar(
+      taskId,
+      `Esperando a vez: outras ${fila.emUso} tarefas estão rodando as verificações agora. Rodar todas juntas deixa o computador lento e faz os testes falharem à toa.`,
+    );
+  }
+  const liberar = await acquire("verificacoes");
   const results: GateResult[] = [];
-  for (const gate of detectGates(worktreePath)) {
-    let result = await runGate(gate, worktreePath, timeoutMs);
-    if (gate.name === "Testes" && !result.ok && !result.timedOut && result.coletor) {
-      result = await reconferirTestes(taskId, worktreePath, result, timeoutMs, opts);
+  try {
+    for (const gate of gates) {
+      if (opts.cancelado?.()) break;
+      let result = await runGate(gate, worktreePath, timeoutMs);
+      if (gate.name === "Testes" && !result.ok && !result.timedOut && result.coletor) {
+        result = await reconferirTestes(taskId, worktreePath, result, timeoutMs, opts);
+      }
+      delete result.coletor;
+      results.push(result);
+      reportarGate(taskId, result);
     }
-    delete result.coletor;
-    results.push(result);
-    reportarGate(taskId, result);
+  } finally {
+    liberar();
   }
   return results;
 }

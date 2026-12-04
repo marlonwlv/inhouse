@@ -19,6 +19,10 @@ const LIMITES: Record<string, number> = {
   claude: envInt("INHOUSE_MAX_CLAUDE", Math.max(1, Math.min(4, nucleos - 2))),
   // npm/pnpm install: pesado em I/O e memória; 2 em paralelo é o teto seguro.
   install: envInt("INHOUSE_MAX_INSTALL", 2),
+  // Verificações (TypeScript, Lint, Testes) entre TODOS os espaços. Caso real: 10
+  // espaços rodando a suíte juntos num Mac de 10 CPUs (carga ~31) — os testes
+  // falhavam em arquivos diferentes a cada rodada só por falta de CPU.
+  verificacoes: envInt("INHOUSE_MAX_VERIFICACOES", Math.max(1, Math.min(4, Math.floor(nucleos / 4)))),
 };
 
 interface Semaforo {

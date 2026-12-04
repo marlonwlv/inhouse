@@ -66,12 +66,23 @@ export function normalizarCaminho(p: string): string {
   return p.replace(/\\/g, "/").replace(/^\.\//, "");
 }
 
-/** Linha sem cores e sem o prefixo do turbo (+ o pacote do prefixo). */
+/**
+ * Prefixo do `pnpm -r` (2+ pacotes no workspace): "apps/web test: " /
+ * "packages/core test:unit: " — a pasta do pacote, relativa à raiz, e o script.
+ * Exige "/" na pasta (ou "."), para não confundir com texto comum ("Error test: ").
+ */
+const RE_PNPM = /^(\.|[\w@.-]+(?:\/[\w@.-]+)+) ([\w:.-]+): /;
+
+/** Linha sem cores e sem o prefixo do turbo/pnpm (+ o pacote do prefixo). */
 function limparLinha(linhaBruta: string): { t: string; pacote?: string } {
   let linha = linhaBruta.replace(RE_ANSI, "").replace(/\r$/, "");
   let pacote: string | undefined;
-  const turbo = RE_TURBO.exec(linha);
-  if (turbo && !/^[A-Za-z]$/.test(turbo[1]!)) {
+  const pnpm = RE_PNPM.exec(linha);
+  const turbo = pnpm ? null : RE_TURBO.exec(linha);
+  if (pnpm) {
+    pacote = pnpm[1];
+    linha = linha.slice(pnpm[0].length);
+  } else if (turbo && !/^[A-Za-z]$/.test(turbo[1]!)) {
     pacote = turbo[1];
     linha = linha.slice(turbo[0].length);
   }
@@ -157,6 +168,13 @@ export class ColetorFalhas {
    */
   erroSolto: string | null = null;
   private static readonly MAX = 500;
+  /**
+   * Erros não tratados (vitest). Só são reconferíveis quando TODOS vêm com
+   * "This error originated in "<arquivo>" test file": aí o arquivo de origem
+   * entra na lista e é rodado sozinho como os outros (vitest também reprova a
+   * rodada isolada se o erro se repetir). Algum sem origem → erroSolto.
+   */
+  private unhandled = { visto: false, avisados: 0, blocos: 0, origens: 0 };
 
   add(chunk: string): void {
     const texto = this.resto + chunk;
@@ -168,6 +186,10 @@ export class ColetorFalhas {
   fim(): void {
     if (this.resto) this.linha(this.resto);
     this.resto = "";
+    const u = this.unhandled;
+    if (!this.erroSolto && u.visto && u.origens < Math.max(1, u.avisados, u.blocos)) {
+      this.erroSolto = "houve erro fora de um arquivo de teste (Unhandled Errors)";
+    }
   }
 
   private linha(l: string): void {
@@ -177,14 +199,38 @@ export class ColetorFalhas {
       if (this.assinaturas.size < ColetorFalhas.MAX_ASSINATURAS) this.assinaturas.add(sig);
       else if (!this.assinaturas.has(sig)) this.assinaturasCheias = true;
     }
+    const u = this.unhandled;
+    if (/Unhandled (Errors?|Rejection)|Uncaught Exception/i.test(limpa)) {
+      u.visto = true;
+      // Um cabeçalho "⎯⎯ Unhandled Rejection ⎯⎯" / "⎯⎯ Uncaught Exception ⎯⎯" por erro.
+      if (/⎯\s*(Unhandled (Rejection|Error)|Uncaught Exception)\s*⎯/i.test(limpa)) u.blocos++;
+    }
+    const caught = /caught (\d+) unhandled errors?/i.exec(limpa);
+    if (caught) u.avisados = Math.max(u.avisados, Number(caught[1]));
+    const origem = /This error originated in "([^"]+)" test file/.exec(limpa);
+    if (origem) {
+      u.origens++;
+      const { pacote } = limparLinha(l);
+      const m = RE_ARQ_TESTE.exec(origem[1]!);
+      if (!m || m[1] !== origem[1]) {
+        if (!this.erroSolto) this.erroSolto = `não consegui ler o arquivo de origem de um erro não tratado: "${origem[1]!.slice(0, 120)}"`;
+      } else if (this.vistos.size < ColetorFalhas.MAX) {
+        const f: FalhaExtraida = { arquivo: normalizarCaminho(m[1]!), ...(pacote ? { pacote } : {}) };
+        const chave = `${f.pacote ?? ""}::${f.arquivo}`;
+        if (!this.vistos.has(chave)) this.vistos.set(chave, f);
+      }
+      return;
+    }
     if (!this.erroSolto) {
-      if (/Unhandled (Errors?|Rejection)/i.test(limpa)) this.erroSolto = "houve erro fora de um arquivo de teste (Unhandled Errors)";
-      else if (/coverage.*(threshold|does not meet)|(threshold|limite).*coverage/i.test(limpa)) this.erroSolto = "a cobertura de testes ficou abaixo do mínimo";
+      if (/coverage.*(threshold|does not meet)|(threshold|limite).*coverage/i.test(limpa)) this.erroSolto = "a cobertura de testes ficou abaixo do mínimo";
       else if (/\bobsolete\b/i.test(limpa) && /snapshot/i.test(limpa)) this.erroSolto = "há snapshots obsoletos";
     }
     if (/Failed:/.test(limpa)) {
       for (const m of limpa.matchAll(/((?:@[\w.-]+\/)?[\w.-]+)#[\w:.-]+/g)) this.pacotesFalhos.add(m[1]!);
     }
+    // pnpm -r: "apps/web test: Failed" fecha o script do pacote que falhou.
+    const pnpm = RE_PNPM.exec(limpa.replace(/\r$/, ""));
+    if (pnpm && /^Failed\s*$/.test(limpa.replace(/\r$/, "").slice(pnpm[0].length))) this.pacotesFalhos.add(pnpm[1]!);
     const f = falhaDaLinha(l);
     if (!f) {
       if (!this.erroSolto && ehLinhaDeFalha(l)) this.erroSolto = `não consegui ler qual arquivo falhou em: "${limpa.trim().slice(0, 120)}"`;
@@ -342,7 +388,10 @@ export function resolverAlvo(worktree: string, falha: FalhaExtraida, pacotes: st
       d = dirname(d);
     }
   } else {
-    const porNome = falha.pacote ? pacotes.find((p) => lerPkg(p).name === falha.pacote) : undefined;
+    // turbo identifica o pacote pelo nome; pnpm -r, pela pasta relativa à raiz.
+    const porNome = falha.pacote
+      ? pacotes.find((p) => lerPkg(p).name === falha.pacote || normalizarCaminho(relative(raiz, p)) === falha.pacote)
+      : undefined;
     const candidatos = [...(porNome ? [porNome] : []), raiz, ...pacotes];
     dirPacote = candidatos.find((d) => existsSync(join(d, nativo))) ?? null;
     if (dirPacote) abs = join(dirPacote, nativo);
