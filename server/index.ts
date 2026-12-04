@@ -17,7 +17,7 @@ import { killBackgroundInstalls } from "./services/projects.js";
 import { stopAllPreviews } from "./services/preview.js";
 import { setPreviewInfo } from "./services/previewState.js";
 import { killInstallsDeEspaco } from "./services/worktrees.js";
-import { checarReabrir, checarUpdate } from "./services/update.js";
+import { checarReabrir, checarUpdate, registrarVersaoRodando } from "./services/update.js";
 import { REINICIAR, definirReabrir } from "./services/reinicio.js";
 import { iniciarSondagemRevisoes } from "./workflow/machine.js";
 import { backfillSeVazio } from "./eval/coleta.js";
@@ -79,6 +79,9 @@ app.use((req, res) => {
     res.status(404).json({ error: "Rota não encontrada." });
   }
 });
+
+// A versão em uso já vai na primeira resposta (a página que reabriu espera por ela).
+await registrarVersaoRodando();
 
 const server = app.listen(PORT, HOST, () => {
   console.log(`Inhouse rodando em http://localhost:${PORT}`);

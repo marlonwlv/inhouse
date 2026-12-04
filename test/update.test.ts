@@ -70,7 +70,7 @@ vi.mock("../server/services/proc.js", () => ({
   },
 }));
 
-import { _esquecerVersaoRodando, aplicarUpdate, checarReabrir, checarUpdate } from "../server/services/update.js";
+import { _esquecerVersaoRodando, aplicarUpdate, checarReabrir, checarUpdate, registrarVersaoRodando, ultimoUpdate } from "../server/services/update.js";
 
 afterEach(() => {
   Object.assign(h.state, {
@@ -91,6 +91,11 @@ afterEach(() => {
 });
 
 describe("versão em uso × versão do disco", () => {
+  it("logo ao subir (antes da checagem com rede) o estado já traz a versão em uso", async () => {
+    await registrarVersaoRodando();
+    expect(ultimoUpdate().versao).toBe("aaaaaaa");
+  });
+
   it("guarda o commit que subiu e mostra a versão curta", async () => {
     expect(await checarUpdate()).toMatchObject({ versao: "aaaaaaa" });
     expect((await checarUpdate()).reabrir).toBeUndefined();

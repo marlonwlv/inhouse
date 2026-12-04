@@ -25,7 +25,8 @@ async function ehRepoInhouse(): Promise<boolean> {
 let cache: UpdateInfo = { suportado: false, disponivel: false, atras: 0 };
 
 export function ultimoUpdate(): UpdateInfo {
-  return cache;
+  // Antes da primeira checagem (com rede) terminar, já diz a versão em uso.
+  return cache.versao || !versaoRodando ? cache : { ...cache, versao: versaoRodando.slice(0, 7) };
 }
 
 /**

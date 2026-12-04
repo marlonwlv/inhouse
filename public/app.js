@@ -1327,7 +1327,8 @@ async function reabrirInhouse() {
       const res = await fetch("/api/state", { cache: "no-store" });
       if (!res.ok) continue;
       const s = await res.json();
-      if (s?.update && s.update.versao !== antes) {
+      // Logo depois de subir, o servidor novo ainda não sabe a versão: espera ela vir.
+      if (s?.update?.versao && s.update.versao !== antes) {
         location.reload();
         return;
       }
