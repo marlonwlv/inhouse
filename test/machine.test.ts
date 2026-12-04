@@ -30,6 +30,9 @@ const h = vi.hoisted(() => {
     fixDesiste: false,
     // Quando true, os gates "estouram o tempo" (timedOut) em vez de reprovar.
     gatesTimeout: false,
+    // Quando true, "Testes" falha com a mesma falha da versão principal (falhaNaPrincipal).
+    gatesNaPrincipal: false,
+    falhaAceitaVista: [] as (string[] | undefined)[],
     guardarCalls: [] as { path: string; msg: string }[],
     prepPronto: true,
     espPorte: "media" as "simples" | "media" | "grande",
@@ -134,8 +137,17 @@ const h = vi.hoisted(() => {
         success: true,
       };
     },
-    async runGates(): Promise<GateResult[]> {
+    async runGates(_id?: string, _wt?: string, opts?: { falhaAceita?: string[] }): Promise<GateResult[]> {
       state.gateRuns++;
+      state.falhaAceitaVista.push(opts?.falhaAceita);
+      if (state.gatesNaPrincipal) {
+        return [
+          { name: "TypeScript", command: "npm run typecheck", ok: true, durationMs: 1 },
+          opts?.falhaAceita
+            ? { name: "Testes", command: "npm run test", ok: true, ressalva: "⚠ aceita", durationMs: 1 }
+            : { name: "Testes", command: "npm run test", ok: false, falhaNaPrincipal: true, errosSoNaTarefa: ["Error: setup"], output: "Error: setup", durationMs: 1 },
+        ];
+      }
       if (state.gatesTimeout) {
         return [
           { name: "TypeScript", command: "npm run typecheck", ok: true, durationMs: 1 },
@@ -299,6 +311,8 @@ beforeEach(() => {
   h.state.execFilesTouched = true;
   h.state.fixDesiste = false;
   h.state.gatesTimeout = false;
+  h.state.gatesNaPrincipal = false;
+  h.state.falhaAceitaVista = [];
   h.state.prepPronto = true;
   h.state.espPorte = "media";
   h.state.espUi = false;
@@ -585,6 +599,45 @@ describe("machine: verificações e retry", () => {
     await applyAction(t.id, { action: "retry" });
     const depois = await esperaStep(t.id, "teste");
     expect(depois.status).toBe("aguardando");
+  });
+
+  it("testes que também falham na principal: não chama o Claude, oferece seguir e segue sem rodar a suíte de novo", async () => {
+    const t = await criaTaskEmAprovacao();
+    h.state.gatesNaPrincipal = true;
+    await applyAction(t.id, { action: "approve_plan" });
+    await vi.waitFor(() => {
+      expect(store.getTask(t.id)?.status).toBe("falhou");
+    }, { timeout: 3000 });
+
+    const falhada = store.getTask(t.id)!;
+    expect(falhada.step).toBe("verificacoes");
+    expect(falhada.error).toMatch(/também falham na versão principal/);
+    expect(falhada.error).toMatch(/Seguir mesmo assim/);
+    // Nenhuma rodada de conserto: o Claude não mexe em testes de outras partes.
+    expect(h.state.calls.filter((c) => c.permissionMode === "acceptEdits")).toHaveLength(1);
+    expect(h.state.gateRuns).toBe(1);
+
+    await applyAction(t.id, { action: "aceitar_falha_principal" });
+    const depois = await esperaStep(t.id, "teste");
+    expect(depois.status).toBe("aguardando");
+    expect(depois.testesFalhaAceita).toEqual(["Error: setup"]);
+    const testes = depois.gates.find((g) => g.name === "Testes")!;
+    expect(testes.ok).toBe(true);
+    expect(testes.ressalva).toMatch(/escolheu seguir/);
+    expect(testes.output).toContain("Error: setup"); // saída original preservada
+    expect(h.state.gateRuns).toBe(1); // não rodou a suíte de novo
+    expect(h.state.falhaAceitaVista).toEqual([undefined]); // 1ª rodada: ainda não aceita
+  });
+
+  it("aceitar_falha_principal só vale quando a falha foi confirmada na principal", async () => {
+    const t = await criaTaskEmAprovacao();
+    h.state.gatesOk = false;
+    h.state.fixDesiste = true;
+    await applyAction(t.id, { action: "approve_plan" });
+    await vi.waitFor(() => {
+      expect(store.getTask(t.id)?.status).toBe("falhou");
+    }, { timeout: 3000 });
+    await expect(applyAction(t.id, { action: "aceitar_falha_principal" })).rejects.toThrow(/versão principal/);
   });
 
   it("retry após falhar re-roda a auto-correção do zero", async () => {

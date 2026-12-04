@@ -47,7 +47,11 @@ export function registerDebugRoutes(router: Router): void {
         activate(scenario);
         const task = scenario.preparacao
           ? await startPreparacao(projectId)
-          : await startTask(projectId, scenario.label, scenario.descricao);
+          : await startTask(
+              projectId,
+              typeof body.titulo === "string" && body.titulo.trim() ? body.titulo.trim() : scenario.label,
+              typeof body.descricao === "string" && body.descricao.trim() ? body.descricao.trim() : scenario.descricao,
+            );
         bindTask(task.id, scenario);
 
         // Auto-piloto no server: as porteiras se aprovam sozinhas (a UI só assiste).

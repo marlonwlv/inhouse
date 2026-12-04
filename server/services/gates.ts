@@ -13,7 +13,15 @@ import { broadcast } from "../events.js";
 import { transcriptAppend } from "../store.js";
 import { timeoutVerificacoesMs } from "../workflow/config.js";
 import { lastLines } from "./proc.js";
-import { ColetorFalhas, MARCA_SAIDA_ORIGINAL, RESSALVA_INSTAVEIS, reconferirFalhas } from "./testesInstaveis.js";
+import {
+  ColetorFalhas,
+  compararSuiteComPrincipal,
+  MARCA_SAIDA_ORIGINAL,
+  RESSALVA_ACEITA,
+  RESSALVA_JA_FALHAVA,
+  RESSALVA_INSTAVEIS,
+  reconferirFalhas,
+} from "./testesInstaveis.js";
 
 /** Minutos legíveis para as mensagens ("30 minutos", "1 minuto", "90 segundos"). */
 export function duracaoLegivel(ms: number): string {
@@ -87,6 +95,12 @@ export async function runGates(
     baseBranch?: string;
     /** Tarefa cancelada: a reconferência dos testes para de abrir processos. */
     cancelado?: () => boolean;
+    /**
+     * A pessoa já aceitou seguir com a falha que existe na versão principal (os
+     * erros que só a tarefa tinha naquele momento): se a comparação confirmar de
+     * novo a falha na principal, sem erro novo, o gate passa com ressalva.
+     */
+    falhaAceita?: string[];
   } = {},
 ): Promise<GateResult[]> {
   // Modo debug: resultados canned por cenário (null = o cenário pede gates reais).
@@ -118,16 +132,19 @@ function avisar(taskId: string, text: string): void {
 }
 
 /**
- * O gate de testes falhou: reexecuta sozinhos só os arquivos que falharam. Se a
- * falha é de teste que oscila (ou já quebrado antes, fora do que a tarefa mexeu),
- * aprova com ressalva; senão devolve a falha original intacta.
+ * O gate de testes falhou. 1) Reexecuta sozinhos só os arquivos que falharam: se
+ * a falha é de teste que oscila (ou já quebrado antes, fora do que a tarefa
+ * mexeu), aprova com ressalva. 2) Se isso não deu para decidir (erro de setup
+ * compartilhado, falha fora de arquivo de teste, muitos arquivos, monorepo…),
+ * roda a suíte inteira na versão principal e compara. Senão devolve a falha
+ * original — marcada com `falhaNaPrincipal` quando a principal também falha.
  */
 async function reconferirTestes(
   taskId: string,
   cwd: string,
   falha: GateComColetor,
   timeoutMs: number,
-  opts: { baseBranch?: string; cancelado?: () => boolean },
+  opts: { baseBranch?: string; cancelado?: () => boolean; falhaAceita?: string[] },
 ): Promise<GateComColetor> {
   const inicio = Date.now();
   // O que sobrou do limite da verificação, com um piso (até 10 min) para a suíte
@@ -141,19 +158,59 @@ async function reconferirTestes(
     aviso: (t) => avisar(taskId, t),
     cancelado: opts.cancelado,
   });
-  const durationMs = falha.durationMs + (Date.now() - inicio);
-  if (!r.aprovado) {
-    const nota = `Reconferência dos testes que falharam: não deu para liberar (${r.motivo ?? "motivo desconhecido"}).`;
-    return { ...falha, durationMs, output: lastLines([falha.output, nota].filter(Boolean).join("\n"), 60) };
+  if (r.aprovado) {
+    return {
+      name: falha.name,
+      command: falha.command,
+      ok: true,
+      durationMs: falha.durationMs + (Date.now() - inicio),
+      ressalva: r.jaQuebrados.length ? RESSALVA_JA_FALHAVA : RESSALVA_INSTAVEIS,
+      // O detalhe vem antes da marca; a saída original fica para quem quiser conferir.
+      output: [r.detalhe, MARCA_SAIDA_ORIGINAL, lastLines(falha.output ?? "", 40)].join("\n"),
+    };
   }
+  const notas = [`Reconferência dos testes que falharam: não deu para liberar arquivo por arquivo (${r.motivo ?? "motivo desconhecido"}).`];
+  let jaNaPrincipal = false;
+  let errosSoNaTarefa: string[] | undefined;
+  if (!r.definitivo && !opts.cancelado?.()) {
+    // A suíte na principal leva o mesmo tempo que a da tarefa: o que sobrou do
+    // limite, com piso de 2x o que ela levou (+2 min) e teto de um limite inteiro.
+    const sobra = timeoutMs - (Date.now() - inicio) - falha.durationMs;
+    const orcamentoSuite = Math.min(timeoutMs, Math.max(sobra, 2 * falha.durationMs + 120_000));
+    const s = await compararSuiteComPrincipal({
+      worktree: cwd,
+      comando: falha.command.split(" "),
+      coletor: falha.coletor!,
+      baseBranch: opts.baseBranch,
+      orcamentoMs: orcamentoSuite,
+      aviso: (t) => avisar(taskId, t),
+      cancelado: opts.cancelado,
+      errosAceitos: opts.falhaAceita,
+    });
+    if (s.aprovado) {
+      return {
+        name: falha.name,
+        command: falha.command,
+        ok: true,
+        durationMs: falha.durationMs + (Date.now() - inicio),
+        ressalva: s.aceitoAntes ? RESSALVA_ACEITA : RESSALVA_JA_FALHAVA,
+        output: [s.detalhe, MARCA_SAIDA_ORIGINAL, lastLines(falha.output ?? "", 40)].join("\n"),
+      };
+    }
+    jaNaPrincipal = s.jaNaPrincipal;
+    errosSoNaTarefa = s.errosSoNaTarefa;
+    notas.push(
+      jaNaPrincipal
+        ? `Comparação com a versão principal: os mesmos testes também falham lá, mas não deu para ter certeza de que é a mesma falha (${s.motivo}).`
+        : `Comparação com a versão principal: não deu para liberar (${s.motivo ?? "motivo desconhecido"}).`,
+    );
+  }
+  const durationMs = falha.durationMs + (Date.now() - inicio);
   return {
-    name: falha.name,
-    command: falha.command,
-    ok: true,
+    ...falha,
     durationMs,
-    ressalva: RESSALVA_INSTAVEIS,
-    // O detalhe vem antes da marca; a saída original fica para quem quiser conferir.
-    output: [r.detalhe, MARCA_SAIDA_ORIGINAL, lastLines(falha.output ?? "", 40)].join("\n"),
+    output: lastLines([falha.output, ...notas].filter(Boolean).join("\n"), 60),
+    ...(jaNaPrincipal ? { falhaNaPrincipal: true, errosSoNaTarefa: errosSoNaTarefa ?? [] } : {}),
   };
 }
 
@@ -178,7 +235,7 @@ function runGate(gate: { name: string; command: string[] }, cwd: string, timeout
     });
     let out = "";
     // Testes: guarda (de TODO o output, não só do final) quais arquivos falharam.
-    const coletor = gate.name === "Testes" ? new ColetorFalhas() : undefined;
+    const coletor = gate.name === "Testes" ? new ColetorFalhas(cwd) : undefined;
     const coleta = (d: Buffer) => {
       const texto = String(d);
       coletor?.add(texto);

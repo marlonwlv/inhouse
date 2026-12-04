@@ -112,6 +112,17 @@ export interface GateResult {
    * ela. Texto simples para a pessoa; o detalhe técnico vai em `output`.
    */
   ressalva?: string;
+  /**
+   * Só no gate "Testes" reprovado: a suíte TAMBÉM falha na versão principal do
+   * projeto (sem as mudanças da tarefa), nos mesmos arquivos, e a tarefa não
+   * mexeu neles. A UI oferece "Seguir mesmo assim" (aceitar_falha_principal).
+   */
+  falhaNaPrincipal?: boolean;
+  /**
+   * Com falhaNaPrincipal: erros (linhas normalizadas) que só aparecem com a
+   * tarefa. Viram `testesFalhaAceita` quando a pessoa segue mesmo assim.
+   */
+  errosSoNaTarefa?: string[];
 }
 
 /** Porte da tarefa, julgado na espec (triagem): decide quais skills de plano rodam. */
@@ -211,6 +222,13 @@ export interface Task {
   gates: GateResult[];
   /** Quantas rodadas de auto-correção de gates já rodaram. */
   gateFixRounds: number;
+  /**
+   * A pessoa aceitou seguir com a falha de testes que já existe na versão
+   * principal ("Seguir mesmo assim"): os erros que só apareciam com a tarefa
+   * naquele momento. Vale enquanto a falha continuar confirmada na principal;
+   * um erro NOVO da tarefa volta a bloquear.
+   */
+  testesFalhaAceita?: string[];
   /** Sessão do Claude Code para resume entre fases/steering. */
   claudeSessionId?: string;
   /** Espelho de preview.url (compat com UI/testes antigos) — a fonte nova é `preview`. */
@@ -435,6 +453,7 @@ export const TASK_ACTIONS = [
   "ajustar_revisao",
   "publish",
   "retry",
+  "aceitar_falha_principal",
   "auto_mode",
   "plano_rapido",
   "pause",
@@ -457,6 +476,7 @@ export type TaskAction =
   | { action: "ajustar_revisao" } // o Claude aplica os apontamentos do time e reenvia
   | { action: "publish"; createPr?: boolean } // merge no main (+ PR opcional)
   | { action: "retry" } // re-roda o passo que falhou
+  | { action: "aceitar_falha_principal" } // segue com a falha de testes que já existe na versão principal
   | { action: "auto_mode"; on: boolean } // permissões automáticas para esta tarefa
   | { action: "plano_rapido" } // pular a cadeia de reviews e ir direto ao plano
   | { action: "pause" } // interrompe o passo automático em andamento; retomável via retry

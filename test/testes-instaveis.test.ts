@@ -4,7 +4,7 @@
  * runner em monorepo, regra de decisão e a integração real com runGates.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -17,8 +17,14 @@ import { notaRessalvas } from "../server/services/publish.js";
 import {
   ColetorFalhas,
   MAX_ARQUIVOS_ISOLADOS,
+  RESSALVA_ACEITA,
   RESSALVA_INSTAVEIS,
+  RESSALVA_JA_FALHAVA,
   argsIsolado,
+  assinaturaDaLinha,
+  compararComBase,
+  espelharNodeModules,
+  mudaAmbienteDosTestes,
   extrairFalhas,
   ehInfraDeTeste,
   falhaDaLinha,
@@ -443,5 +449,138 @@ describe("runGates + reconferência (de verdade, sem mocks de processo)", () => 
     const [r] = await runGates("t-sem-arquivo", dir);
     expect(r!.ok).toBe(false);
     expect(notaRessalvas({ gates: [r!] })).toBe("");
+  });
+});
+
+describe("comparação da suíte inteira com a versão principal", () => {
+  it("assinatura: sem cores, sem pasta do projeto, posição e tempos viram #, pilha fica de fora", () => {
+    const raiz = "/home/x/proj";
+    expect(assinaturaDaLinha("\u001b[31mError\u001b[39m: Cannot find module './a.js' imported from '/home/x/proj/src/setup.ts:12:3'", [raiz])).toBe(
+      "Error: Cannot find module './a.js' imported from '<raiz>/src/setup.ts:#:#'",
+    );
+    expect(assinaturaDaLinha("    at Object.<anonymous> (/home/x/proj/a.ts:1:1)", [raiz])).toBeNull();
+    expect(assinaturaDaLinha(" ❯ src/setup.ts:1:1", [raiz])).toBeNull();
+    expect(assinaturaDaLinha(" Test Files  2 failed (2)", [raiz])).toBeNull();
+    expect(assinaturaDaLinha("SyntaxError: Unexpected token (3:4)", [raiz])).toBe("SyntaxError: Unexpected token (#:#)");
+    // Valores da asserção ficam: outra asserção quebrada no mesmo arquivo é outra falha.
+    expect(assinaturaDaLinha("AssertionError: expected 5 to be 6 // Object.is equality")).not.toBe(
+      assinaturaDaLinha("AssertionError: expected 1 to be 2 // Object.is equality"),
+    );
+    expect(assinaturaDaLinha("Error: Test timed out in 5000ms.")).toBe("Error: Test timed out in #ms.");
+    // Mesma linha vinda de pastas diferentes (tarefa x base temporária) → mesma assinatura.
+    const a = new ColetorFalhas("/tmp/tarefa");
+    const b = new ColetorFalhas("/tmp/base-123/base");
+    a.add("Error: falhou em /tmp/tarefa/src/db.ts\n");
+    b.add("Error: falhou em /tmp/base-123/base/src/db.ts\n");
+    a.fim();
+    b.fim();
+    expect([...a.assinaturas]).toEqual([...b.assinaturas]);
+  });
+
+  const col = (raiz: string, texto: string) => {
+    const c = new ColetorFalhas(raiz);
+    c.add(texto);
+    c.fim();
+    return c;
+  };
+
+  it("compararComBase: igual, erro novo (dúvida), arquivo novo, teste mexido, pacote novo, erro solto só na tarefa", () => {
+    const base = col("/b", " FAIL  src/a.test.ts\nError: banco indisponível\n");
+    expect(compararComBase(col("/t", " FAIL  /t/src/a.test.ts\nError: banco indisponível\n"), base, new Set(["src/x.ts"]))).toEqual({ igual: true, jaNaPrincipal: true });
+    expect(compararComBase(col("/t", " FAIL  src/a.test.ts\nError: outra coisa\n"), base, new Set())).toMatchObject({
+      igual: false,
+      jaNaPrincipal: true,
+      errosSoNaTarefa: ["Error: outra coisa"],
+    });
+    expect(compararComBase(col("/t", " FAIL  src/a.test.ts\n FAIL  src/b.test.ts\n"), base, new Set())).toMatchObject({ igual: false, jaNaPrincipal: false });
+    expect(compararComBase(col("/t", " FAIL  src/a.test.ts\n"), base, new Set(["apps/web/src/a.test.ts"]))).toMatchObject({ igual: false, jaNaPrincipal: false });
+    expect(compararComBase(col("/t", " Failed:    web#test\n"), col("/b", "Error: x\n"), new Set())).toMatchObject({ igual: false, jaNaPrincipal: false });
+    expect(compararComBase(col("/t", "⎯⎯ Unhandled Errors ⎯⎯\n"), col("/b", "Error: x\n"), new Set())).toMatchObject({
+      igual: false,
+      jaNaPrincipal: true,
+      errosSoNaTarefa: expect.arrayContaining(["§erro-solto"]),
+    });
+    const muitos = Array.from({ length: 60 }, (_, i) => `Error: novo ${i}`).join("\n");
+    expect(compararComBase(col("/t", ` FAIL  src/a.test.ts\n${muitos}\n`), base, new Set())).toMatchObject({ igual: false, jaNaPrincipal: false });
+    expect(compararComBase(col("/t", "⎯⎯ Unhandled Errors ⎯⎯\n"), col("/b", "⎯⎯ Unhandled Errors ⎯⎯\n"), new Set())).toMatchObject({ igual: true });
+  });
+
+  it("mudaAmbienteDosTestes: dependências, lockfiles, tsconfig, turbo e a config dos testes", () => {
+    for (const f of ["package.json", "apps/web/package.json", "package-lock.json", "pnpm-lock.yaml", "tsconfig.base.json", "turbo.json", "vitest.config.ts", "src/setupTests.ts"]) {
+      expect(mudaAmbienteDosTestes(f), f).toBe(true);
+    }
+    for (const f of ["src/calc.ts", "apps/web/src/page.tsx", "README.md"]) expect(mudaAmbienteDosTestes(f), f).toBe(false);
+  });
+
+  it("espelharNodeModules: links de workspace apontam para o pacote DA BASE; o resto, para o da tarefa", () => {
+    const tarefa = fixture({
+      "packages/ui/package.json": JSON.stringify({ name: "@app/ui" }),
+      "packages/ui/index.js": "tarefa",
+      "node_modules/vitest/package.json": "{}",
+      "node_modules/.package-lock.json": "{}",
+    });
+    mkdirSync(join(tarefa, "node_modules/@app"), { recursive: true });
+    symlinkSync(join(tarefa, "packages/ui"), join(tarefa, "node_modules/@app/ui"), process.platform === "win32" ? "junction" : "dir");
+    const base = fixture({ "packages/ui/package.json": JSON.stringify({ name: "@app/ui" }), "packages/ui/index.js": "base" });
+    const links = espelharNodeModules(join(tarefa, "node_modules"), join(base, "node_modules"), tarefa, base);
+    expect(realpathSync(join(base, "node_modules/@app/ui"))).toBe(realpathSync(join(base, "packages/ui")));
+    expect(realpathSync(join(base, "node_modules/vitest"))).toBe(realpathSync(join(tarefa, "node_modules/vitest")));
+    expect(lstatSync(join(base, "node_modules/.package-lock.json")).isFile()).toBe(true);
+    expect(links.length).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe("runGates + comparação com a versão principal (de verdade)", () => {
+  // Suíte que quebra no "setup" compartilhado: nenhuma linha FAIL, só o erro.
+  const suite = `const fs=require("fs"); if (fs.existsSync("src/ambiente.txt")) { console.error("Error: " + fs.readFileSync("src/ambiente.txt","utf8").trim()); console.log("Test Files  no tests"); process.exit(1); } process.exit(0);`;
+  const pkg = JSON.stringify({ name: "fx", version: "1.0.0", scripts: { test: "node suite.cjs" }, devDependencies: { vitest: "*" } });
+  const baseFiles = { "package.json": pkg, "suite.cjs": suite, "src/ambiente.txt": "banco de testes indisponível", ...fakeVitest };
+
+  it("falha de setup igual na principal e a tarefa não mexeu nela → Testes ✓ com ressalva", async () => {
+    const dir = repoComTarefa(baseFiles, { "src/calc.ts": "export const soma = 1;" });
+    const [r] = await runGates("t-principal", dir, { baseBranch: "main" });
+    expect(r).toMatchObject({ name: "Testes", ok: true, ressalva: RESSALVA_JA_FALHAVA });
+    expect(r!.output).toContain("versão principal");
+    expect(r!.falhaNaPrincipal).toBeUndefined();
+    expect(notaRessalvas({ gates: [r!] })).toContain("já falhavam na versão principal");
+  });
+
+  it("projeto numa subpasta do repositório: a principal roda na mesma subpasta", async () => {
+    const prefixar = (o: Record<string, string>) => Object.fromEntries(Object.entries(o).map(([k, v]) => [`app/${k}`, v]));
+    const dir = repoComTarefa(prefixar(baseFiles), { "app/src/calc.ts": "export const soma = 1;" });
+    const [r] = await runGates("t-sub", join(dir, "app"), { baseBranch: "main" });
+    expect(r).toMatchObject({ name: "Testes", ok: true, ressalva: RESSALVA_JA_FALHAVA });
+  });
+
+  it("principal também falha, mas com erro diferente → ✗ marcado falhaNaPrincipal; aceita pela pessoa → ✓ com ressalva", async () => {
+    const dir = repoComTarefa(baseFiles, { "src/ambiente.txt": "porta 5432 recusada" });
+    const [r] = await runGates("t-duvida", dir, { baseBranch: "main" });
+    expect(r).toMatchObject({ name: "Testes", ok: false, falhaNaPrincipal: true });
+    expect(r!.output).toContain("também falham lá");
+    expect(r!.errosSoNaTarefa).toEqual(["Error: porta 5432 recusada"]);
+    const [aceito] = await runGates("t-duvida", dir, { baseBranch: "main", falhaAceita: r!.errosSoNaTarefa });
+    expect(aceito).toMatchObject({ ok: true, ressalva: RESSALVA_ACEITA });
+    // Depois do aceite, um erro NOVO da tarefa volta a bloquear.
+    writeFileSync(join(dir, "src/ambiente.txt"), "outro erro novo");
+    const [novo] = await runGates("t-duvida", dir, { baseBranch: "main", falhaAceita: r!.errosSoNaTarefa });
+    expect(novo).toMatchObject({ ok: false, falhaNaPrincipal: true });
+  });
+
+  it("os testes passam na principal → a tarefa quebrou: ✗ sem botão de aceitar (mesmo aceito antes)", async () => {
+    const semErro = { ...baseFiles } as Record<string, string>;
+    delete semErro["src/ambiente.txt"];
+    const dir = repoComTarefa(semErro, { "src/ambiente.txt": "quebrei" });
+    const [r] = await runGates("t-quebrou", dir, { baseBranch: "main", falhaAceita: ["Error: quebrei", "Error: banco de testes indisponível"] });
+    expect(r!.ok).toBe(false);
+    expect(r!.falhaNaPrincipal).toBeUndefined();
+    expect(r!.output).toContain("passam na versão principal");
+  });
+
+  it("a tarefa mexeu nas dependências/config → não compara e não oferece aceitar", async () => {
+    const dir = repoComTarefa(baseFiles, { "turbo.json": "{}" });
+    const [r] = await runGates("t-config", dir, { baseBranch: "main", falhaAceita: ["Error: quebrei", "Error: banco de testes indisponível"] });
+    expect(r!.ok).toBe(false);
+    expect(r!.falhaNaPrincipal).toBeUndefined();
+    expect(r!.output).toContain("turbo.json");
   });
 });

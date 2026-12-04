@@ -2047,7 +2047,10 @@ function taskFootHtml(t, perm) {
       <span class="gap"></span>
       <button class="btn sm" data-act="go-task" data-task="${id}">Ver detalhes</button>
       <button class="btn sm ghost" data-act="arquivar" data-task="${id}" title="Some do quadro e libera o espaço">Arquivar</button>
-      <button class="btn sm primary" data-act="retry" data-task="${id}">Tentar de novo</button></div>`);
+      ${falhaSoNaPrincipal(t)
+        ? `<button class="btn sm" data-act="retry" data-task="${id}">Tentar de novo</button>
+      <button class="btn sm primary" data-act="aceitar-falha-principal" data-task="${id}" title="Esses testes também falham na versão principal, sem a sua mudança">Seguir mesmo assim</button></div>`
+        : `<button class="btn sm primary" data-act="retry" data-task="${id}">Tentar de novo</button></div>`}`);
   } else if (t.status === "rodando") {
     rows.push(`<div class="task-foot"><span><span class="spinner"></span> Claude trabalhando no passo “${esc(STEP_LABELS[t.step] ?? t.step)}”${stepAtualDesde(t) ? ` · ${timeAgo(stepAtualDesde(t))}` : ""}…</span>
       <span class="gap"></span>
@@ -2428,6 +2431,13 @@ function chaveFalha(t) {
   return `${t.step}|${t.pausadaManual ? "pm" : t.pausadaPorTempo ? "pt" : "f"}|${t.error ?? ""}`;
 }
 
+/** Falhou só porque os testes também falham na versão principal (botão "Seguir mesmo assim"). */
+function falhaSoNaPrincipal(t) {
+  if (t.status !== "falhou" || t.step !== "verificacoes" || t.pausadaManual || t.pausadaPorTempo) return false;
+  const ruins = (t.gates ?? []).filter((g) => !g.ok);
+  return ruins.some((g) => g.name === "Testes" && g.falhaNaPrincipal);
+}
+
 /** O aviso de falha pode ser fechado? Sim, em toda falha real — o chat sempre
  *  oferece o contorno agora (as pausas ficam de fora: têm o botão de retomar). */
 function falhaFechavel(t) {
@@ -2737,13 +2747,16 @@ function failCardHtml(t) {
   const fechar = falhaFechavel(t)
     ? `<button class="card-x" data-act="fechar-falha" data-task="${esc(t.id)}" title="Fechar este aviso — você pode escrever um contorno na caixa abaixo" aria-label="Fechar aviso">×</button>`
     : "";
+  // Testes que também falham na versão principal: a pessoa pode seguir assim.
+  const naPrincipal = falhaSoNaPrincipal(t);
   return `<div class="approval fail">
     ${fechar}
     <div class="head"><span class="pulse"></span> Este passo falhou</div>
     <p>${esc(t.error || "Algo deu errado. Tentar de novo costuma resolver.")}</p>
     ${hasBadGate ? `<div class="gates-row">${gateChips(t)}</div>` : ""}
     <div class="acts">
-      <button class="btn sm primary" data-act="retry" data-task="${esc(t.id)}">Tentar de novo</button>
+      ${naPrincipal ? `<button class="btn sm primary" data-act="aceitar-falha-principal" data-task="${esc(t.id)}">Seguir mesmo assim — essa falha já existe na versão principal</button>` : ""}
+      <button class="btn sm ${naPrincipal ? "" : "primary"}" data-act="retry" data-task="${esc(t.id)}">Tentar de novo</button>
       <button class="btn sm ghost" data-act="cancel" data-task="${esc(t.id)}">Cancelar tarefa</button>
     </div>
     ${falhaFechavel(t) ? `<p class="preview-hint" style="margin:6px 0 0">Ou feche este aviso e descreva um contorno na caixa abaixo — o Claude retoma com a sua instrução.</p>` : ""}
@@ -3178,6 +3191,7 @@ const actions = {
   "set-design": (btn) => taskAction(btn.dataset.task, { action: "set_design", valor: btn.dataset.valor }),
   "approve-test": (btn) => taskAction(btn.dataset.task, { action: "approve_test" }),
   "retry": (btn) => taskAction(btn.dataset.task, { action: "retry" }),
+  "aceitar-falha-principal": (btn) => taskAction(btn.dataset.task, { action: "aceitar_falha_principal" }),
   "pause": (btn) => taskAction(btn.dataset.task, { action: "pause" }),
   "rodar-verificacoes": (btn) => taskAction(btn.dataset.task, { action: "rodar_verificacoes" }),
   "enviar-revisao": (btn) => taskAction(btn.dataset.task, { action: "enviar_revisao" }),

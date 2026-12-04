@@ -15,7 +15,7 @@
  *
  * Genérico para vitest e jest, com ou sem monorepo (turbo/npm workspaces).
  */
-import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync } from "node:fs";
 import { cpus, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { claudeEnv } from "../config.js";
@@ -25,6 +25,14 @@ import { tryGit } from "./proc.js";
 /** Texto mostrado à pessoa quando o gate passa com ressalva (sem jargão). */
 export const RESSALVA_INSTAVEIS =
   "⚠ Alguns testes de outras partes do app oscilam sozinhos (falham às vezes, mesmo sem mudança nenhuma). Os testes da sua tarefa passaram.";
+
+/** Passou com ressalva porque a mesma falha já existe na versão principal do projeto. */
+export const RESSALVA_JA_FALHAVA =
+  "⚠ Alguns testes do projeto já falhavam na versão principal, do mesmo jeito, antes desta tarefa. A tarefa não mexeu neles.";
+
+/** Passou porque a pessoa escolheu seguir com a falha que já existe na versão principal. */
+export const RESSALVA_ACEITA =
+  "⚠ Você escolheu seguir mesmo assim: estes testes também falham na versão principal do projeto, sem a sua tarefa. Vale avisar o time para consertá-los.";
 
 /** Separa, no output de um gate com ressalva, o resumo da saída original da suíte. */
 export const MARCA_SAIDA_ORIGINAL = "— Saída da rodada completa (para conferência) —";
@@ -82,9 +90,57 @@ export function falhaDaLinha(linhaBruta: string): FalhaExtraida | null {
   return { arquivo: normalizarCaminho(m[1]!), ...(pacote ? { pacote } : {}) };
 }
 
+/**
+ * Linha de erro relevante → forma comparável entre a tarefa e a versão principal:
+ * sem cores, sem prefixo do turbo e com a pasta do projeto trocada por <raiz>.
+ * Só posição no arquivo (":12:3", "(3:4)") e tempos ("35ms") viram # — os outros números
+ * ficam ("expected 5 to be 6" ≠ "expected 1 to be 2"). Linhas de pilha
+ * ("at …", "❯ …") ficam de fora: mudam de posição com qualquer edição.
+ */
+export function assinaturaDaLinha(linhaBruta: string, raizes: string[] = []): string | null {
+  let { t } = limparLinha(linhaBruta);
+  if (!t || /^(at\s|[❯›>]\s|\d+\s*\|)/.test(t)) return null;
+  if (!/([A-Za-z]*Error\b|\berror TS\d+|\bCannot (find|read)|\b[Ff]ailed to\b|\bENOENT\b|\bEADDRINUSE\b|\bECONNREFUSED\b|is not (defined|a function)|\bUnhandled\b|Exception\b|\bexpected\b)/.test(t)) return null;
+  t = t.replace(/\\/g, "/");
+  for (const r of raizes) if (r) t = t.split(r).join("<raiz>");
+  return t
+    .replace(/\b\d+:\d+\b/g, "#:#")
+    .replace(/:\d+\b/g, ":#")
+    .replace(/\b\d+(\.\d+)?\s?m?s\b/g, "#ms")
+    .replace(/\s+/g, " ")
+    .slice(0, 240);
+}
+
 /** Coletor incremental (o output pode ter milhares de linhas; guardamos só os arquivos). */
 export class ColetorFalhas {
   private resto = "";
+  /** Pasta do projeto em formas comparáveis ("/"), para relativizar caminhos. */
+  private readonly raizes: string[];
+  /** Linhas de erro normalizadas (ver assinaturaDaLinha), para comparar com a base. */
+  readonly assinaturas = new Set<string>();
+  /** Bateu no teto de assinaturas: a comparação fina não é confiável. */
+  assinaturasCheias = false;
+  private static readonly MAX_ASSINATURAS = 300;
+
+  /** `raizes`: a pasta onde a suíte roda (e, na base, também a da tarefa, de onde vêm os node_modules). */
+  constructor(...raizes: (string | undefined)[]) {
+    const formas = new Set<string>();
+    for (const raiz of raizes) {
+      if (!raiz) continue;
+      const add = (r: string) => {
+        const n = r.replace(/\\/g, "/").replace(/\/+$/, "");
+        if (n) formas.add(n);
+      };
+      add(resolve(raiz));
+      try {
+        add(realpathSync(raiz));
+      } catch {
+        // pasta sumiu: fica só a forma resolvida
+      }
+    }
+    // Maior primeiro: "/private/var/x" antes de "/var/x" (macOS).
+    this.raizes = [...formas].sort((a, b) => b.length - a.length);
+  }
   private readonly vistos = new Map<string, FalhaExtraida>();
   /** Pacotes que o turbo listou como falhos ("Failed: web#test"). */
   readonly pacotesFalhos = new Set<string>();
@@ -110,6 +166,11 @@ export class ColetorFalhas {
 
   private linha(l: string): void {
     const limpa = l.replace(RE_ANSI, "");
+    const sig = assinaturaDaLinha(l, this.raizes);
+    if (sig) {
+      if (this.assinaturas.size < ColetorFalhas.MAX_ASSINATURAS) this.assinaturas.add(sig);
+      else if (!this.assinaturas.has(sig)) this.assinaturasCheias = true;
+    }
     if (!this.erroSolto) {
       if (/Unhandled (Errors?|Rejection)/i.test(limpa)) this.erroSolto = "houve erro fora de um arquivo de teste (Unhandled Errors)";
       else if (/coverage.*(threshold|does not meet)|(threshold|limite).*coverage/i.test(limpa)) this.erroSolto = "a cobertura de testes ficou abaixo do mínimo";
@@ -130,6 +191,20 @@ export class ColetorFalhas {
 
   falhas(): FalhaExtraida[] {
     return [...this.vistos.values()];
+  }
+
+  /** Chaves comparáveis ("pacote::arquivo"), com caminho absoluto relativizado à pasta do projeto. */
+  chaves(): string[] {
+    return this.falhas().map((f) => {
+      let arq = f.arquivo;
+      for (const r of this.raizes) {
+        if (arq.startsWith(`${r}/`)) {
+          arq = arq.slice(r.length + 1);
+          break;
+        }
+      }
+      return `${f.pacote ?? ""}::${arq}`;
+    });
   }
 }
 
@@ -387,6 +462,11 @@ export interface Reconferencia {
   jaQuebrados: string[];
   /** Por que não deu para aprovar (para o log / fallback). */
   motivo?: string;
+  /**
+   * A recusa é conclusiva (a tarefa mexeu na config dos testes, num teste que
+   * falha, ou o teste passa sem ela): não adianta comparar a suíte inteira.
+   */
+  definitivo?: boolean;
   /** Linha legível para o output do gate. */
   detalhe: string;
 }
@@ -402,7 +482,7 @@ export interface OpcoesReconferir {
   aviso?: (texto: string) => void;
   /** A tarefa foi cancelada: para de abrir processos. */
   cancelado?: () => boolean;
-  /** Base pronta para comparar (testes); omitido = cria um worktree temporário. */
+  /** Base pronta para comparar (testes); omitido = cria um worktree temporário. `dir` = a pasta do projeto na base. */
   prepararBase?: (worktree: string, base: string, pacotesDirs: string[]) => Promise<{ dir: string; limpar: () => Promise<void> } | null>;
 }
 
@@ -410,8 +490,8 @@ export const MAX_ARQUIVOS_ISOLADOS = 60;
 export const MAX_ARQUIVOS_BASE = 15;
 const TIMEOUT_POR_ARQUIVO_MS = 4 * 60_000;
 
-function nao(motivo: string): Reconferencia {
-  return { aprovado: false, instaveis: [], jaQuebrados: [], motivo, detalhe: "" };
+function nao(motivo: string, definitivo = false): Reconferencia {
+  return { aprovado: false, instaveis: [], jaQuebrados: [], motivo, detalhe: "", ...(definitivo ? { definitivo } : {}) };
 }
 
 /**
@@ -457,7 +537,7 @@ async function reconferirInterno(o: OpcoesReconferir): Promise<Reconferencia> {
   if (!tocados) return nao("não consegui listar o que a tarefa mudou");
   // Mudou config/setup/mocks globais dos testes: a oscilação pode ser culpa dela.
   const infra = [...tocados].find(ehInfraDeTeste);
-  if (infra) return nao(`a tarefa mexeu na configuração dos testes (${infra})`);
+  if (infra) return nao(`a tarefa mexeu na configuração dos testes (${infra})`, true);
 
   o.aviso?.(
     `Alguns testes falharam (${alvos.length} ${alvos.length === 1 ? "arquivo" : "arquivos"}). Conferindo cada um sozinho para ver se é da sua tarefa ou se é teste que oscila…`,
@@ -475,7 +555,7 @@ async function reconferirInterno(o: OpcoesReconferir): Promise<Reconferencia> {
     const r = await rodar(a, a.dirPacote);
     return r === "passou" ? r : rodar(a, a.dirPacote);
   });
-  if (o.cancelado?.()) return nao("a tarefa foi cancelada");
+  if (o.cancelado?.()) return nao("a tarefa foi cancelada", true);
   if (restante() <= 0) return nao("o tempo da reconferência acabou");
 
   const instaveis = alvos.filter((_, i) => isolados[i] === "passou").map((a) => a.relWorktree);
@@ -488,7 +568,7 @@ async function reconferirInterno(o: OpcoesReconferir): Promise<Reconferencia> {
   const travou = quebrados.find((a) => isolados[alvos.indexOf(a)] === "erro");
   if (travou) return nao(`o teste ${travou.relWorktree} não terminou rodando sozinho`);
   const tocado = quebrados.find((a) => tocados.has(a.relWorktree));
-  if (tocado) return nao(`o teste ${tocado.relWorktree} foi mexido pela tarefa e falha sozinho`);
+  if (tocado) return nao(`o teste ${tocado.relWorktree} foi mexido pela tarefa e falha sozinho`, true);
   if (quebrados.length > MAX_ARQUIVOS_BASE) return nao(`${quebrados.length} arquivos falham sozinhos (acima do limite de ${MAX_ARQUIVOS_BASE})`);
   // A base reaproveita os node_modules da tarefa, e os links de workspace neles
   // apontam para os pacotes DA TAREFA: se ela mexeu em outro pacote, a "base"
@@ -513,9 +593,9 @@ async function reconferirInterno(o: OpcoesReconferir): Promise<Reconferencia> {
       // "Já quebrado" exige falha de verdade (não tempo/erro de execução) nas duas vezes.
       for (let tentativa = 0; tentativa < 2; tentativa++) {
         const r = await rodar(a, dirNaBase);
-        if (o.cancelado?.()) return nao("a tarefa foi cancelada");
+        if (o.cancelado?.()) return nao("a tarefa foi cancelada", true);
         if (r === "erro") return nao(`o teste ${a.relWorktree} não terminou na versão original`);
-        if (r === "passou") return nao(`o teste ${a.relWorktree} passa sem as mudanças da tarefa e falha com elas`);
+        if (r === "passou") return nao(`o teste ${a.relWorktree} passa sem as mudanças da tarefa e falha com elas`, true);
       }
     }
   } finally {
@@ -532,23 +612,97 @@ function textoDetalhe(instaveis: string[], jaQuebrados: string[]): string {
   return partes.join(" ");
 }
 
+/** Link de diretório (no Windows, junction — não exige administrador). */
+function linkarDir(origem: string, destino: string): void {
+  symlinkSync(origem, destino, process.platform === "win32" ? "junction" : "dir");
+}
+
+/**
+ * node_modules da base montado com links para o da tarefa — exceto os links de
+ * workspace (pacotes do próprio monorepo), que passam a apontar para o pacote
+ * equivalente NA BASE. Sem isso, "@app/ui" na base rodaria o código da tarefa
+ * e a comparação mentiria. Devolve os links criados (para desfazer antes de apagar).
+ */
+export function espelharNodeModules(origem: string, destino: string, raizTarefa: string, raizBase: string): string[] {
+  const links: string[] = [];
+  const raizReal = realpathSync(raizTarefa);
+  const dentroDaTarefaForaDeNodeModules = (alvo: string): string | null => {
+    const rel = relative(raizReal, alvo);
+    if (!rel || rel.startsWith("..") || isAbsolute(rel)) return null;
+    if (rel.split(sep).includes("node_modules")) return null;
+    return rel;
+  };
+  const espelharNivel = (de: string, para: string, nivel: number) => {
+    mkdirSync(para, { recursive: true });
+    for (const nome of readdirSync(de)) {
+      const o = join(de, nome);
+      const d = join(para, nome);
+      if (existsSync(d)) continue;
+      let st;
+      try {
+        st = lstatSync(o);
+      } catch {
+        continue;
+      }
+      if (st.isSymbolicLink()) {
+        let alvo: string;
+        try {
+          alvo = realpathSync(o);
+        } catch {
+          continue; // link quebrado na tarefa: a base também fica sem
+        }
+        const ws = dentroDaTarefaForaDeNodeModules(alvo);
+        if (ws !== null) {
+          // Pacote do workspace: usa o da base (se não existe lá, a tarefa o criou).
+          const naBase = join(raizBase, ws);
+          if (existsSync(naBase)) {
+            linkarDir(naBase, d);
+            links.push(d);
+          }
+          continue;
+        }
+        if (statSync(alvo).isDirectory()) linkarDir(alvo, d);
+        else copyFileSync(alvo, d);
+        links.push(d);
+      } else if (st.isDirectory()) {
+        if (nivel === 0 && nome.startsWith("@")) {
+          espelharNivel(o, d, 1); // escopo (@org/…): um nível a mais
+        } else {
+          linkarDir(o, d);
+          links.push(d);
+        }
+      } else if (st.isFile()) {
+        copyFileSync(o, d);
+      }
+    }
+  };
+  espelharNivel(origem, destino, 0);
+  return links;
+}
+
 /**
  * Worktree temporário na base, reaproveitando os node_modules do worktree da
- * tarefa (symlink; no Windows, junction — não exige administrador).
+ * tarefa (links; no Windows, junction — não exige administrador). Os links de
+ * workspace são refeitos para os pacotes da própria base.
  */
 async function prepararBaseReal(
-  worktree: string,
+  worktreeArg: string,
   base: string,
   pacotesDirs: string[],
 ): Promise<{ dir: string; limpar: () => Promise<void> } | null> {
+  const worktree = resolve(worktreeArg);
   const pai = mkdtempSync(join(tmpdir(), "inhouse-base-"));
-  const dir = join(pai, "base");
-  const ok = await tryGit(worktree, "worktree", "add", "--detach", dir, base);
+  const topo = join(pai, "base");
+  const ok = await tryGit(worktree, "worktree", "add", "--detach", topo, base);
+  // Projeto numa subpasta do repositório: a pasta equivalente na base. O prefixo
+  // vem do git (relativo ao topo), sem comparar caminhos com caixa/links diferentes.
+  const prefixo = ok === null ? "" : ((await tryGit(worktree, "rev-parse", "--show-prefix")) ?? "");
+  const dir = prefixo ? join(topo, ...prefixo.split("/").filter(Boolean)) : topo;
   const links: string[] = [];
   const limpar = async () => {
     // Desfaz os links ANTES de apagar: remoção recursiva atravessando uma
     // junction no Windows apagaria os node_modules de verdade da tarefa.
-    for (const l of links) {
+    for (const l of links.reverse()) {
       try {
         unlinkSync(l);
       } catch {
@@ -559,7 +713,7 @@ async function prepararBaseReal(
         }
       }
     }
-    await tryGit(worktree, "worktree", "remove", "--force", dir);
+    await tryGit(worktree, "worktree", "remove", "--force", topo);
     try {
       rmSync(pai, { recursive: true, force: true });
     } catch {
@@ -567,21 +721,20 @@ async function prepararBaseReal(
     }
     await tryGit(worktree, "worktree", "prune");
   };
-  if (ok === null) {
+  if (ok === null || !existsSync(dir)) {
     await limpar();
     return null;
   }
   try {
-    for (const rel of ["", ...pacotesDirs]) {
+    for (const rel of [...new Set(["", ...pacotesDirs])]) {
       const origem = join(worktree, rel, "node_modules");
       const destino = join(dir, rel, "node_modules");
       if (existsSync(origem) && !existsSync(destino) && existsSync(dirname(destino))) {
-        symlinkSync(origem, destino, process.platform === "win32" ? "junction" : "dir");
-        links.push(destino);
+        links.push(...espelharNodeModules(origem, destino, worktree, dir));
       }
       // .env* não vão para o git: sem eles a base falharia por ambiente, não por código.
       const dirTarefa = join(worktree, rel);
-      if (existsSync(dirname(destino))) {
+      if (existsSync(dirname(destino)) && existsSync(dirTarefa)) {
         for (const nome of readdirSync(dirTarefa)) {
           if (/^\.env/.test(nome) && !existsSync(join(dir, rel, nome)) && statSync(join(dirTarefa, nome)).isFile()) {
             copyFileSync(join(dirTarefa, nome), join(dir, rel, nome));
@@ -594,4 +747,209 @@ async function prepararBaseReal(
     return null;
   }
   return { dir, limpar };
+}
+
+// ---------------------------------------------------------------------------
+// 4) Comparação da suíte INTEIRA com a versão principal
+// ---------------------------------------------------------------------------
+
+/**
+ * Arquivos que mudam o ambiente dos testes como um todo (dependências, config
+ * de build/TS, monorepo). Se a tarefa mexeu num deles, a base rodaria com o
+ * node_modules/config da tarefa e a comparação não provaria nada.
+ */
+const RE_AMBIENTE =
+  /(^|\/)(package\.json|package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|yarn\.lock|bun\.lockb?|turbo\.json|nx\.json|lerna\.json|tsconfig[^/]*\.json|babel\.config[^/]*|\.babelrc[^/]*|\.npmrc|\.nvmrc|\.node-version)$/i;
+
+export function mudaAmbienteDosTestes(arquivo: string): boolean {
+  return ehInfraDeTeste(arquivo) || RE_AMBIENTE.test(arquivo);
+}
+
+export interface ComparacaoSuite {
+  /** Mesma falha na principal: pode liberar sozinho (com ressalva). */
+  igual: boolean;
+  /** A suíte também falha na principal, nos mesmos arquivos (a pessoa pode aceitar). */
+  jaNaPrincipal: boolean;
+  /** Por que não é "igual" (para o log). */
+  motivo?: string;
+  /**
+   * Erros que só aparecem com a tarefa (assinaturas; "§erro-solto" para erro fora
+   * de arquivo de teste). Guardados quando a pessoa aceita: um erro NOVO depois
+   * do aceite volta a bloquear.
+   */
+  errosSoNaTarefa?: string[];
+}
+
+/** Acima disso a falha da tarefa é diferente demais da principal para oferecer "seguir assim". */
+export const MAX_ERROS_SO_NA_TAREFA = 50;
+
+/** Marca, em errosSoNaTarefa, o erro fora de arquivo de teste que só a tarefa tem. */
+export const ERRO_SOLTO_SO_NA_TAREFA = "§erro-solto";
+
+/** Função pura: compara a falha da tarefa com a da base (que também falhou). */
+export function compararComBase(tarefa: ColetorFalhas, base: ColetorFalhas, tocados: Set<string>): ComparacaoSuite {
+  const chavesBase = new Set(base.chaves());
+  const novas = tarefa.chaves().filter((k) => !chavesBase.has(k));
+  if (novas.length) {
+    return { igual: false, jaNaPrincipal: false, motivo: `com a tarefa falha um teste que passa na versão principal (${novas[0]!.replace(/^[^:]*::/, "")})` };
+  }
+  const tocadoQueFalha = tarefa.falhas().find((f) => [...tocados].some((t) => t === f.arquivo || t.endsWith(`/${f.arquivo}`) || f.arquivo.endsWith(`/${t}`)));
+  if (tocadoQueFalha) {
+    return { igual: false, jaNaPrincipal: false, motivo: `o teste ${tocadoQueFalha.arquivo} foi mexido pela tarefa e falha` };
+  }
+  const pacoteNovo = [...tarefa.pacotesFalhos].find((p) => !base.pacotesFalhos.has(p));
+  if (pacoteNovo) return { igual: false, jaNaPrincipal: false, motivo: `o pacote ${pacoteNovo} falha só com a tarefa` };
+  if (tarefa.assinaturasCheias || base.assinaturasCheias) {
+    return { igual: false, jaNaPrincipal: false, motivo: "saída grande demais para comparar os erros um a um" };
+  }
+  // Daqui para baixo os mesmos testes falham na principal; falta ter certeza de que é a MESMA falha.
+  const errosSoNaTarefa = [...tarefa.assinaturas].filter((a) => !base.assinaturas.has(a));
+  if (tarefa.erroSolto && !base.erroSolto) errosSoNaTarefa.push(ERRO_SOLTO_SO_NA_TAREFA);
+  if (errosSoNaTarefa.length > MAX_ERROS_SO_NA_TAREFA) {
+    return { igual: false, jaNaPrincipal: false, motivo: `${errosSoNaTarefa.length} erros aparecem só com a tarefa` };
+  }
+  if (errosSoNaTarefa.length) {
+    const primeiro = errosSoNaTarefa[0]!;
+    return {
+      igual: false,
+      jaNaPrincipal: true,
+      motivo: primeiro === ERRO_SOLTO_SO_NA_TAREFA ? `${tarefa.erroSolto} só com a tarefa` : `um erro aparece só com a tarefa: "${primeiro.slice(0, 120)}"`,
+      errosSoNaTarefa,
+    };
+  }
+  return { igual: true, jaNaPrincipal: true };
+}
+
+export type ResultadoSuite = "passou" | "falhou" | "erro";
+
+/** Roda o comando de testes (o mesmo do gate) e alimenta o coletor. */
+export interface ExecutorSuite {
+  (comando: string[], cwd: string, timeoutMs: number, coletor: ColetorFalhas): Promise<ResultadoSuite>;
+}
+
+export const executorSuiteReal: ExecutorSuite = (comando, cwd, timeoutMs, coletor) =>
+  new Promise((done) => {
+    const [cmd, ...args] = comando;
+    const child = spawnPortatil(cmd ?? "", args, {
+      ...spawnOpcoes(),
+      cwd,
+      env: { ...claudeEnv(), CI: "1" },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const coleta = (d: Buffer) => coletor.add(String(d));
+    child.stdout?.on("data", coleta);
+    child.stderr?.on("data", coleta);
+    let estourou = false;
+    const timer = setTimeout(() => {
+      estourou = true;
+      matarFilho(child, "SIGKILL", true);
+    }, timeoutMs);
+    const fim = (r: ResultadoSuite) => {
+      clearTimeout(timer);
+      coletor.fim();
+      done(r);
+    };
+    child.on("error", () => fim("erro"));
+    child.on("close", (code) => fim(estourou || code === null ? "erro" : code === 0 ? "passou" : "falhou"));
+  });
+
+export interface ResultadoComparacaoSuite {
+  aprovado: boolean;
+  /** A suíte também falha na versão principal, nos mesmos arquivos. */
+  jaNaPrincipal: boolean;
+  /** A recusa é conclusiva (ex.: a suíte passa na principal). */
+  definitivo?: boolean;
+  motivo?: string;
+  /** Linha legível para o output do gate. */
+  detalhe: string;
+  /** Ver ComparacaoSuite.errosSoNaTarefa. */
+  errosSoNaTarefa?: string[];
+  /** Liberado porque a pessoa já tinha aceitado exatamente estes erros. */
+  aceitoAntes?: boolean;
+}
+
+export interface OpcoesSuite {
+  worktree: string;
+  /** Comando do gate de testes (ex.: ["npm", "run", "test"]). */
+  comando: string[];
+  /** O que a rodada da tarefa coletou (criado com a raiz do worktree). */
+  coletor: ColetorFalhas;
+  baseBranch?: string;
+  orcamentoMs: number;
+  aviso?: (texto: string) => void;
+  cancelado?: () => boolean;
+  executor?: ExecutorSuite;
+  prepararBase?: OpcoesReconferir["prepararBase"];
+  /**
+   * Erros que a pessoa já aceitou ("Seguir mesmo assim"). Se a diferença para a
+   * principal for só isso, libera; um erro novo continua bloqueando.
+   */
+  errosAceitos?: string[];
+}
+
+function naoSuite(motivo: string, extra: Partial<ResultadoComparacaoSuite> = {}): ResultadoComparacaoSuite {
+  return { aprovado: false, jaNaPrincipal: false, motivo, detalhe: "", ...extra };
+}
+
+/**
+ * Quando não dá para reconferir arquivo por arquivo (erro de setup compartilhado,
+ * falha fora de um arquivo de teste, muitos arquivos, monorepo…): roda a suíte
+ * inteira na versão principal e compara. Nunca lança.
+ */
+export async function compararSuiteComPrincipal(o: OpcoesSuite): Promise<ResultadoComparacaoSuite> {
+  try {
+    return await compararSuiteInterno(o);
+  } catch (err) {
+    return naoSuite(`erro inesperado ao comparar com a versão principal: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+async function compararSuiteInterno(o: OpcoesSuite): Promise<ResultadoComparacaoSuite> {
+  const base = await acharBase(o.worktree, o.baseBranch);
+  if (!base) return naoSuite("não achei a versão principal do projeto para comparar");
+  const tocados = await arquivosTocados(o.worktree, base);
+  if (!tocados) return naoSuite("não consegui listar o que a tarefa mudou");
+  const ambiente = [...tocados].find(mudaAmbienteDosTestes);
+  if (ambiente) return naoSuite(`a tarefa mexeu na configuração do projeto ou dos testes (${ambiente})`, { definitivo: true });
+  if (o.cancelado?.()) return naoSuite("a tarefa foi cancelada", { definitivo: true });
+
+  o.aviso?.("Os testes falharam de um jeito que não dá para conferir um por um. Rodando os mesmos testes na versão principal do projeto (sem a sua tarefa) para comparar…");
+  const raiz = resolve(o.worktree);
+  const pacotes = listarPacotes(raiz).map((p) => normalizarCaminho(relative(raiz, p)));
+  const preparar = o.prepararBase ?? prepararBaseReal;
+  const pronta = await preparar(raiz, base, pacotes);
+  if (!pronta) return naoSuite("não consegui montar a versão principal do projeto para comparar");
+  try {
+    // pronta.dir já é a pasta do projeto na base (mesmo numa subpasta do repositório).
+    const cwdBase = pronta.dir;
+    // A base usa os node_modules da tarefa: caminhos deles saem com a pasta da tarefa.
+    const coletorBase = new ColetorFalhas(cwdBase, raiz);
+    const exec = o.executor ?? executorSuiteReal;
+    const r = await exec(o.comando, cwdBase, Math.max(1, o.orcamentoMs), coletorBase);
+    if (o.cancelado?.()) return naoSuite("a tarefa foi cancelada", { definitivo: true });
+    if (r === "erro") return naoSuite("os testes não terminaram na versão principal (tempo esgotado ou não abriram)");
+    if (r === "passou") {
+      return naoSuite("os testes passam na versão principal e falham com a tarefa", { definitivo: true });
+    }
+    const c = compararComBase(o.coletor, coletorBase, tocados);
+    if (!c.igual && c.jaNaPrincipal && o.errosAceitos && (c.errosSoNaTarefa ?? []).every((e) => o.errosAceitos!.includes(e))) {
+      return { aprovado: true, jaNaPrincipal: true, aceitoAntes: true, detalhe: `Os mesmos testes falham na versão principal; a diferença (${c.motivo}) já tinha sido aceita por você.` };
+    }
+    if (!c.igual) {
+      return naoSuite(c.motivo ?? "a falha é diferente da versão principal", {
+        jaNaPrincipal: c.jaNaPrincipal,
+        ...(c.errosSoNaTarefa ? { errosSoNaTarefa: c.errosSoNaTarefa } : {}),
+      });
+    }
+    return {
+      aprovado: true,
+      jaNaPrincipal: true,
+      detalhe:
+        "Os testes falham do mesmo jeito na versão principal do projeto, sem as mudanças desta tarefa" +
+        (o.coletor.falhas().length ? ` (${o.coletor.falhas().length} arquivo(s): ${o.coletor.falhas().slice(0, 8).map((f) => f.arquivo).join(", ")}${o.coletor.falhas().length > 8 ? ", …" : ""}).` : ".") +
+        " A tarefa não mexeu neles nem na configuração dos testes.",
+    };
+  } finally {
+    await pronta.limpar();
+  }
 }
