@@ -7,6 +7,19 @@ precisar saber programar e sem abrir o Terminal.
 > [app de menu bar](plans/features/app-mac-menu-bar.md). Este guia é para a
 > pasta baixada, com `inhouse.command`.
 
+## Jeito mais fácil: um comando
+
+Abra o **Terminal** (Cmd + Espaço, digite Terminal), cole a linha abaixo e aperte Enter:
+
+```
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/marlonwlv/inhouse/main/scripts/mac/instalar.sh)"
+```
+
+Ele fecha qualquer InHouse aberto, instala ou atualiza a versão mais nova em `~/inhouse-app`,
+cria o atalho **InHouse** na Mesa e abre o InHouse. Instalado assim, o botão **Atualizar**
+funciona e a versão aparece em Configurações. Serve também para sair de uma instalação por ZIP:
+seus apps e tarefas continuam onde estavam.
+
 ## Em resumo: dois cliques
 
 1. **Baixe o InHouse** (com quem cuida do projeto, ou no GitHub em **Code → Download ZIP**)
