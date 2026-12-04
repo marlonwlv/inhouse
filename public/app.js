@@ -916,6 +916,8 @@ function renderConfiguracoes() {
 
     <div class="sect"><h3>Criar ou ajustar com IA</h3><span>descreva em português; o Claude monta</span></div>
     ${wfIAHtml()}
+
+    ${state.update?.versao ? `<p class="cfg-global cfg-versao">Versão do InHouse em uso: <b>${esc(state.update.versao)}</b>${state.update.reabrir ? " · a versão nova já foi baixada, falta reabrir" : ""}</p>` : ""}
   </div>
   ${state.wfDrawer ? wfDrawerHtml() : ""}`);
 }
@@ -1278,20 +1280,67 @@ function renderClaudeChip() {
   }
 }
 
-// Pílula "versão nova" no cabeçalho — só aparece quando há update disponível.
+// Pílula "versão nova" no cabeçalho — aparece quando há update para baixar ou
+// quando a versão nova já está no disco mas o InHouse em uso ainda é o antigo.
 function renderUpdatePill() {
   const el = $("#update-pill");
   if (!el) return;
   const u = state.update;
-  if (u && u.disponivel && !state.busy.update) {
+  if (state.busy.update) {
     el.hidden = false;
+    el.dataset.act = "aplicar-update";
+    el.innerHTML = `<span class="spinner"></span> ${state.busy.update === "reabrindo" ? "Reabrindo com a versão nova…" : "Atualizando…"}`;
+  } else if (u && u.reabrir) {
+    el.hidden = false;
+    el.dataset.act = "reabrir-inhouse";
+    el.title = "A versão nova já foi baixada, mas só vale depois de reabrir o InHouse";
+    el.innerHTML = `<span class="dot"></span> Versão nova baixada · Reabrir`;
+  } else if (u && u.disponivel) {
+    el.hidden = false;
+    el.dataset.act = "aplicar-update";
+    el.title = "Baixar a versão nova do Inhouse";
     el.innerHTML = `<span class="dot"></span> Versão nova · Atualizar`;
-  } else if (state.busy.update) {
-    el.hidden = false;
-    el.innerHTML = `<span class="spinner"></span> Atualizando…`;
   } else {
     el.hidden = true;
   }
+  const marca = $(".logo");
+  if (marca && u && u.versao) marca.title = `Versão do InHouse em uso: ${u.versao}`;
+}
+
+/**
+ * Pede ao servidor para reabrir com a versão nova e espera ele voltar com OUTRA
+ * versão; aí recarrega a página (a UI nova vem junto). Sem reabrir sozinho,
+ * explica como fechar e abrir à mão.
+ */
+async function reabrirInhouse() {
+  const antes = state.update?.versao;
+  const r = await api("/api/reabrir", {});
+  if (!r?.ok) {
+    if (r) await confirmar({ titulo: "Falta reabrir o InHouse", corpo: r.mensagem, textoConfirmar: "Entendi", soAviso: true });
+    return;
+  }
+  state.busy.update = "reabrindo";
+  renderUpdatePill();
+  for (let i = 0; i < 180; i++) {
+    await new Promise((ok) => setTimeout(ok, 1000));
+    try {
+      const res = await fetch("/api/state", { cache: "no-store" });
+      if (!res.ok) continue;
+      const s = await res.json();
+      if (s?.update && s.update.versao !== antes) {
+        location.reload();
+        return;
+      }
+    } catch { /* ainda subindo */ }
+  }
+  state.busy.update = false;
+  renderUpdatePill();
+  await confirmar({
+    titulo: "O InHouse não voltou sozinho",
+    corpo: "Feche a janela do Terminal do InHouse e abra o InHouse de novo com dois cliques no arquivo inhouse. Suas tarefas continuam lá.",
+    textoConfirmar: "Entendi",
+    soAviso: true,
+  });
 }
 
 
@@ -3386,7 +3435,7 @@ const actions = {
     if (state.busy.update) return;
     const ok = await confirmar({
       titulo: "Atualizar o Inhouse?",
-      corpo: "Vou baixar a versão nova. Depois é só fechar e abrir o Inhouse de novo pra aplicar. Suas tarefas, projetos e dados não são afetados.",
+      corpo: "Vou baixar a versão nova e reabrir o InHouse com ela. Leva menos de um minuto. Suas tarefas, projetos e dados não são afetados.",
       textoConfirmar: "Atualizar",
     });
     if (!ok) return;
@@ -3395,8 +3444,12 @@ const actions = {
     const r = await api("/api/update", {});
     state.busy.update = false;
     if (r?.ok) {
-      state.update = { ...state.update, disponivel: false };
+      state.update = { ...state.update, disponivel: false, reabrir: !!r.reabrir, reabreSozinho: !!r.reabreSozinho };
       renderUpdatePill();
+      if (r.reabreSozinho) {
+        await reabrirInhouse();
+        return;
+      }
       await confirmar({ titulo: "Atualizado!", corpo: r.mensagem, textoConfirmar: "Entendi", soAviso: true });
     } else {
       renderUpdatePill();
@@ -3404,6 +3457,18 @@ const actions = {
       // não é técnico precisa de tempo para ler.
       if (r) await confirmar({ titulo: "Não deu para atualizar", corpo: r.mensagem, textoConfirmar: "Entendi", soAviso: true });
     }
+  },
+  "reabrir-inhouse": async () => {
+    if (state.busy.update) return;
+    const rodando = state.tasks.filter((t) => t.status === "rodando").length;
+    const ok = await confirmar({
+      titulo: "Reabrir o InHouse com a versão nova?",
+      corpo: rodando
+        ? `A versão nova já foi baixada. Ao reabrir, ${rodando === 1 ? "a tarefa que está rodando para" : `as ${rodando} tarefas que estão rodando param`} — depois é só clicar em "Tentar de novo" nela. Nada se perde.`
+        : "A versão nova já foi baixada e só passa a valer depois de reabrir. Leva menos de um minuto e nada se perde.",
+      textoConfirmar: "Reabrir agora",
+    });
+    if (ok) await reabrirInhouse();
   },
   "theme-toggle": () => {
     const atual = document.documentElement.dataset.theme === "dark" ? "dark" : "light";

@@ -30,7 +30,8 @@ import {
   stopPreview,
   temPreviewConfigCommitada,
 } from "../services/preview.js";
-import { aplicarUpdate, ultimoUpdate } from "../services/update.js";
+import { INSTRUCAO_REABRIR, aplicarUpdate, podeReabrirSozinho, ultimoUpdate } from "../services/update.js";
+import { reabrirInhouse } from "../services/reinicio.js";
 import { slugify } from "../services/worktrees.js";
 import { tryGit } from "../services/proc.js";
 import {
@@ -227,6 +228,19 @@ export function buildRouter(): Router {
     "/api/update",
     h(async (_req, res) => {
       res.json(await aplicarUpdate());
+    }),
+  );
+
+  // Reabrir o InHouse para a versão baixada valer (o processo em uso segue com o
+  // código antigo na memória). Só pelo npm start e com as dependências em dia.
+  router.post(
+    "/api/reabrir",
+    h(async (_req, res) => {
+      if (!podeReabrirSozinho() || !reabrirInhouse()) {
+        res.json({ ok: false, mensagem: `Não deu para reabrir sozinho. ${INSTRUCAO_REABRIR}` });
+        return;
+      }
+      res.json({ ok: true, mensagem: "Reabrindo o InHouse…" });
     }),
   );
 

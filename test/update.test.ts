@@ -21,6 +21,7 @@ const h = vi.hoisted(() => {
     pullErro: "Automatic merge failed",
     stashFails: false,
     stashes: [] as string[],
+    head: "aaaaaaa1111111111111111111111111111111111",
     calls: [] as string[][],
   };
   return { RunError, state };
@@ -35,6 +36,7 @@ vi.mock("../server/services/proc.js", () => ({
     if (args[0] === "rev-parse" && args[1] === "--is-inside-work-tree") return h.state.isRepo ? "true" : null;
     if (args[0] === "remote" && args[1] === "get-url") return h.state.hasOrigin ? "https://github.com/x/y.git" : null;
     if (args[0] === "rev-parse" && args[1] === "--abbrev-ref") return "main";
+    if (args[0] === "rev-parse" && args[1] === "HEAD") return h.state.isRepo ? `${h.state.head}\n` : null;
     if (args[0] === "status") {
       const linhas: string[] = [];
       if (h.state.dirty) linhas.push(" M package-lock.json");
@@ -55,6 +57,10 @@ vi.mock("../server/services/proc.js", () => ({
   git: async (_cwd: string, ...args: string[]) => {
     h.state.calls.push(args);
     if (args[0] === "pull" && h.state.pullFails) throw new h.RunError("", h.state.pullErro);
+    if (args[0] === "pull" && h.state.atras > 0) {
+      h.state.head = "bbbbbbb2222222222222222222222222222222222";
+      h.state.atras = 0;
+    }
     const i = args.indexOf("stash");
     if (i >= 0 && args[i + 1] === "push") {
       if (h.state.stashFails) throw new h.RunError("", "fatal: stash falhou");
@@ -64,7 +70,7 @@ vi.mock("../server/services/proc.js", () => ({
   },
 }));
 
-import { aplicarUpdate, checarUpdate } from "../server/services/update.js";
+import { _esquecerVersaoRodando, aplicarUpdate, checarReabrir, checarUpdate } from "../server/services/update.js";
 
 afterEach(() => {
   Object.assign(h.state, {
@@ -77,8 +83,52 @@ afterEach(() => {
     pullErro: "Automatic merge failed",
     stashFails: false,
     stashes: [],
+    head: "aaaaaaa1111111111111111111111111111111111",
   });
   h.state.calls = [];
+  _esquecerVersaoRodando();
+  delete process.env.INHOUSE_REINICIAVEL;
+});
+
+describe("versão em uso × versão do disco", () => {
+  it("guarda o commit que subiu e mostra a versão curta", async () => {
+    expect(await checarUpdate()).toMatchObject({ versao: "aaaaaaa" });
+    expect((await checarUpdate()).reabrir).toBeUndefined();
+  });
+
+  it("depois do Atualizar o disco muda mas o processo não: pede reabrir (a pílula não some)", async () => {
+    h.state.atras = 3;
+    await checarUpdate();
+    const r = await aplicarUpdate();
+    expect(r).toMatchObject({ ok: true, reabrir: true, reabreSozinho: false });
+    const u = await checarUpdate();
+    expect(u).toMatchObject({ disponivel: false, reabrir: true, versao: "aaaaaaa" });
+  });
+
+  it("atualizado por fora (git pull) → a checagem local percebe que falta reabrir", async () => {
+    await checarUpdate();
+    expect((await checarReabrir()).reabrir).toBeUndefined();
+    h.state.head = "ccccccc3333333333333333333333333333333333";
+    expect(await checarReabrir()).toMatchObject({ reabrir: true, versao: "aaaaaaa" });
+    expect(h.state.calls.some((c) => c[0] === "fetch")).toBe(true); // só o do checarUpdate
+  });
+
+  it("já em dia → não pede reabrir nem diz para fechar", async () => {
+    await checarUpdate();
+    const r = await aplicarUpdate();
+    expect(r).toMatchObject({ ok: true, reabrir: false });
+    expect(r.mensagem).toMatch(/versão mais nova/);
+  });
+
+  it("aberto pelo npm start com dependências em dia → reabre sozinho", async () => {
+    process.env.INHOUSE_REINICIAVEL = "1";
+    h.state.atras = 1;
+    await checarUpdate();
+    const r = await aplicarUpdate();
+    // deps-ok.mjs roda de verdade contra o node_modules deste repo (npm ci).
+    expect(r.reabrir).toBe(true);
+    expect(typeof r.reabreSozinho).toBe("boolean");
+  });
 });
 
 describe("checarUpdate", () => {
@@ -111,9 +161,11 @@ const pullou = () => h.state.calls.some((c) => c[0] === "pull" && c.includes("--
 describe("aplicarUpdate", () => {
   it("arquivo versionado alterado → guarda num stash nomeado e atualiza", async () => {
     h.state.dirty = true;
+    h.state.atras = 2;
     const r = await aplicarUpdate();
     expect(r.ok).toBe(true);
-    expect(r.mensagem).toMatch(/feche e abra/i);
+    expect(r.reabrir).toBe(true);
+    expect(r.mensagem).toMatch(/reabrir o InHouse/i);
     const push = h.state.calls.find((c) => c.includes("stash") && c.includes("push"))!;
     expect(push).toBeDefined();
     expect(push.join(" ")).toMatch(/-m inhouse-auto-update \d{4}-/);
@@ -133,9 +185,11 @@ describe("aplicarUpdate", () => {
   });
 
   it("árvore limpa → git pull --ff-only e pede reiniciar", async () => {
+    h.state.atras = 1;
     const r = await aplicarUpdate();
     expect(r.ok).toBe(true);
-    expect(r.mensagem).toMatch(/feche e abra/i);
+    expect(r.reabrir).toBe(true);
+    expect(r.mensagem).toMatch(/abra o InHouse de novo/i);
     expect(pullou()).toBe(true);
     expect(h.state.calls.some((c) => c.includes("stash"))).toBe(false);
   });

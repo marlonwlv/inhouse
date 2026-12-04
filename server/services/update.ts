@@ -3,7 +3,8 @@
  * clone git com `origin` (o caminho recomendado no README). Degrada em silêncio
  * para instalações por ZIP ou quando está offline — nunca derruba nada.
  */
-import { resolve } from "node:path";
+import { spawnSync } from "node:child_process";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { UpdateInfo } from "../../shared/types.js";
 import { RunError, git, tryGit } from "./proc.js";
@@ -27,12 +28,49 @@ export function ultimoUpdate(): UpdateInfo {
   return cache;
 }
 
+/**
+ * Commit que ESTE processo carregou ao subir. O "Atualizar" faz git pull, mas o
+ * servidor que está rodando segue com o código antigo na memória até reabrir —
+ * antes a pílula sumia e parecia atualizado sem estar (o Matheus clicou em
+ * "Tentar de novo" na versão antiga). Comparando com o commit do disco, sabemos
+ * que falta reabrir.
+ */
+let versaoRodando: string | null | undefined;
+
+async function headDoDisco(): Promise<string | null> {
+  return (await tryGit(REPO_ROOT, "rev-parse", "HEAD"))?.trim() || null;
+}
+
+/** Só para testes: esquece o commit em uso. */
+export function _esquecerVersaoRodando(): void {
+  versaoRodando = undefined;
+}
+
+/** Grava o commit em uso (uma vez, no boot). Idempotente. */
+export async function registrarVersaoRodando(): Promise<void> {
+  if (versaoRodando !== undefined) return;
+  versaoRodando = (await ehRepoInhouse()) ? await headDoDisco() : null;
+}
+
+/**
+ * Dá para reabrir sozinho? Só quando o InHouse foi aberto pelo `npm start` (que
+ * sobe de novo quando o servidor pede) e as dependências do disco batem com o
+ * package-lock — se a versão nova mudou dependências, a pessoa reabre pelo
+ * arquivo inhouse, que as instala antes.
+ */
+export function podeReabrirSozinho(): boolean {
+  if (process.env.INHOUSE_REINICIAVEL !== "1") return false;
+  const r = spawnSync(process.execPath, [join(REPO_ROOT, "scripts", "deps-ok.mjs"), REPO_ROOT], { stdio: "ignore" });
+  return r.status === 0;
+}
+
 async function branchAtual(): Promise<string> {
   return (await tryGit(REPO_ROOT, "rev-parse", "--abbrev-ref", "HEAD"))?.trim() || "main";
 }
 
 /** Checa se há commits novos em origin/<branch>. Nunca lança. */
 export async function checarUpdate(): Promise<UpdateInfo> {
+  await registrarVersaoRodando();
   if (!(await ehRepoInhouse())) {
     cache = { suportado: false, disponivel: false, atras: 0 };
     return cache;
@@ -42,7 +80,32 @@ export async function checarUpdate(): Promise<UpdateInfo> {
   await tryGit(REPO_ROOT, "fetch", "origin", branch, "--quiet");
   const count = await tryGit(REPO_ROOT, "rev-list", "--count", `HEAD..origin/${branch}`);
   const atras = count ? Number.parseInt(count.trim(), 10) || 0 : 0;
-  cache = { suportado: true, disponivel: atras > 0, atras, checadoEm: new Date().toISOString() };
+  const disco = await headDoDisco();
+  const reabrir = Boolean(versaoRodando && disco && disco !== versaoRodando);
+  cache = {
+    suportado: true,
+    disponivel: atras > 0,
+    atras,
+    checadoEm: new Date().toISOString(),
+    ...(versaoRodando ? { versao: versaoRodando.slice(0, 7) } : {}),
+    ...(reabrir ? { reabrir: true, reabreSozinho: podeReabrirSozinho() } : {}),
+  };
+  return cache;
+}
+
+/**
+ * Checagem barata e só local (sem rede): a versão do disco mudou desde que o
+ * servidor subiu? Cobre quem atualizou por fora (git pull, outra janela).
+ */
+export async function checarReabrir(): Promise<UpdateInfo> {
+  await registrarVersaoRodando();
+  if (!cache.suportado || !versaoRodando) return cache;
+  const disco = await headDoDisco();
+  const reabrir = Boolean(disco && disco !== versaoRodando);
+  if (reabrir !== Boolean(cache.reabrir)) {
+    const { reabrir: _r, reabreSozinho: _s, ...resto } = cache;
+    cache = reabrir ? { ...resto, reabrir: true, reabreSozinho: podeReabrirSozinho() } : resto;
+  }
   return cache;
 }
 
@@ -52,6 +115,12 @@ const IDENTIDADE = ["-c", "user.name=Inhouse", "-c", "user.email=inhouse@localho
 /** Link do ZIP da versão mais nova (caminho manual quando o automático não dá). */
 export const ZIP_URL = "https://github.com/marlonwlv/inhouse/archive/refs/heads/main.zip";
 const LAUNCHER = process.platform === "win32" ? "inhouse.cmd" : "inhouse.command";
+
+/** Como reabrir à mão, sem jargão (quando não dá para reabrir sozinho). */
+export const INSTRUCAO_REABRIR =
+  process.platform === "win32"
+    ? "Feche a janela preta do InHouse (a do X no canto) e abra o InHouse de novo com dois cliques no arquivo inhouse."
+    : "Feche a janela do Terminal do InHouse (no Mac: clique na janela do Terminal e aperte Cmd+Q; se perguntar, clique em Encerrar) e abra o InHouse de novo com dois cliques no arquivo inhouse.";
 
 /** Traduz a falha do git para uma frase sem jargão, para quem não é técnico. */
 export function mensagemFalha(detalhe: string): string {
@@ -80,7 +149,8 @@ function detalheDe(err: unknown): string {
  *   Se o pull falhar, o stash volta para a pasta; se der certo, fica guardado
  *   (recuperável com `git stash list`), sem conflito na versão nova.
  */
-export async function aplicarUpdate(): Promise<{ ok: boolean; mensagem: string }> {
+export async function aplicarUpdate(): Promise<{ ok: boolean; mensagem: string; reabrir?: boolean; reabreSozinho?: boolean }> {
+  await registrarVersaoRodando();
   if (!(await ehRepoInhouse())) {
     return {
       ok: false,
@@ -107,8 +177,18 @@ export async function aplicarUpdate(): Promise<{ ok: boolean; mensagem: string }
     if (stash) await restaurar(stash);
     return { ok: false, mensagem: mensagemFalha(detalheDe(err)) };
   }
-  await checarUpdate();
-  return { ok: true, mensagem: "Atualizado! Feche e abra o Inhouse de novo para aplicar a versão nova." };
+  const u = await checarUpdate();
+  if (u.reabrir && u.reabreSozinho) {
+    return { ok: true, reabrir: true, reabreSozinho: true, mensagem: "Versão nova baixada. Reabrindo o InHouse…" };
+  }
+  return {
+    ok: true,
+    reabrir: !!u.reabrir,
+    reabreSozinho: false,
+    mensagem: u.reabrir
+      ? `Versão nova baixada, mas ela só vale depois de reabrir o InHouse. ${INSTRUCAO_REABRIR}`
+      : "Atualizado! O InHouse já está na versão mais nova.",
+  };
 }
 
 /** Reaplica o stash pelo SHA (nunca `stash pop` cego) e o tira da lista. */
