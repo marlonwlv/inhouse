@@ -2438,6 +2438,14 @@ function falhaSoNaPrincipal(t) {
   return ruins.some((g) => g.name === "Testes" && g.falhaNaPrincipal);
 }
 
+/** Texto do botão "Seguir mesmo assim" (testes instáveis têm explicação própria). */
+function textoSeguirMesmoAssim(t) {
+  const instaveis = (t.gates ?? []).some((g) => g.name === "Testes" && !g.ok && g.falhaNaPrincipal && g.testesInstaveis);
+  return instaveis
+    ? "Seguir mesmo assim — esses testes falham sozinhos, também na versão principal"
+    : "Seguir mesmo assim — essa falha já existe na versão principal";
+}
+
 /** O aviso de falha pode ser fechado? Sim, em toda falha real — o chat sempre
  *  oferece o contorno agora (as pausas ficam de fora: têm o botão de retomar). */
 function falhaFechavel(t) {
@@ -2755,7 +2763,7 @@ function failCardHtml(t) {
     <p>${esc(t.error || "Algo deu errado. Tentar de novo costuma resolver.")}</p>
     ${hasBadGate ? `<div class="gates-row">${gateChips(t)}</div>` : ""}
     <div class="acts">
-      ${naPrincipal ? `<button class="btn sm primary" data-act="aceitar-falha-principal" data-task="${esc(t.id)}">Seguir mesmo assim — essa falha já existe na versão principal</button>` : ""}
+      ${naPrincipal ? `<button class="btn sm primary" data-act="aceitar-falha-principal" data-task="${esc(t.id)}">${esc(textoSeguirMesmoAssim(t))}</button>` : ""}
       <button class="btn sm ${naPrincipal ? "" : "primary"}" data-act="retry" data-task="${esc(t.id)}">Tentar de novo</button>
       <button class="btn sm ghost" data-act="cancel" data-task="${esc(t.id)}">Cancelar tarefa</button>
     </div>

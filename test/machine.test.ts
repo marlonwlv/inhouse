@@ -32,6 +32,8 @@ const h = vi.hoisted(() => {
     gatesTimeout: false,
     // Quando true, "Testes" falha com a mesma falha da versão principal (falhaNaPrincipal).
     gatesNaPrincipal: false,
+    // Com gatesNaPrincipal: os testes que falham mudam a cada rodada (instáveis).
+    gatesInstaveis: false,
     falhaAceitaVista: [] as (string[] | undefined)[],
     guardarCalls: [] as { path: string; msg: string }[],
     prepPronto: true,
@@ -145,7 +147,16 @@ const h = vi.hoisted(() => {
           { name: "TypeScript", command: "npm run typecheck", ok: true, durationMs: 1 },
           opts?.falhaAceita
             ? { name: "Testes", command: "npm run test", ok: true, ressalva: "⚠ aceita", durationMs: 1 }
-            : { name: "Testes", command: "npm run test", ok: false, falhaNaPrincipal: true, errosSoNaTarefa: ["Error: setup"], output: "Error: setup", durationMs: 1 },
+            : {
+                name: "Testes",
+                command: "npm run test",
+                ok: false,
+                falhaNaPrincipal: true,
+                errosSoNaTarefa: ["Error: setup"],
+                output: "Error: setup",
+                durationMs: 1,
+                ...(state.gatesInstaveis ? { testesInstaveis: true } : {}),
+              },
         ];
       }
       if (state.gatesTimeout) {
@@ -275,7 +286,7 @@ process.env.INHOUSE_DATA_DIR = join(TMP, "data");
 process.env.INHOUSE_PROJECTS_DIR = join(TMP, "projects");
 
 const store = await import("../server/store.js");
-const { applyAction, aplicarSondagem, avisarFalhaSondagem, startPreparacao, startTask, steer } = await import("../server/workflow/machine.js");
+const { applyAction, aplicarSondagem, avisarFalhaSondagem, mensagemConsertoDesistiu, startPreparacao, startTask, steer } = await import("../server/workflow/machine.js");
 const { FalhaSondagem } = await import("../server/services/revisao.js");
 const { GATE_FIX_SAFETY_ROUNDS } = await import("../server/config.js");
 const coleta = await import("../server/eval/coleta.js");
@@ -312,6 +323,7 @@ beforeEach(() => {
   h.state.fixDesiste = false;
   h.state.gatesTimeout = false;
   h.state.gatesNaPrincipal = false;
+  h.state.gatesInstaveis = false;
   h.state.falhaAceitaVista = [];
   h.state.prepPronto = true;
   h.state.espPorte = "media";
@@ -627,6 +639,50 @@ describe("machine: verificações e retry", () => {
     expect(testes.output).toContain("Error: setup"); // saída original preservada
     expect(h.state.gateRuns).toBe(1); // não rodou a suíte de novo
     expect(h.state.falhaAceitaVista).toEqual([undefined]); // 1ª rodada: ainda não aceita
+  });
+
+  it("testes instáveis (Claude declarou CONSERTO impossível antes): Tentar de novo → botão aparece e a tarefa segue", async () => {
+    const t = await criaTaskEmAprovacao();
+    h.state.gatesOk = false;
+    h.state.fixDesiste = true;
+    await applyAction(t.id, { action: "approve_plan" });
+    await vi.waitFor(() => {
+      expect(store.getTask(t.id)?.status).toBe("falhou");
+    }, { timeout: 3000 });
+    expect(store.getTask(t.id)!.error).toMatch(/não resolve sozinho/);
+
+    // Versão nova: a comparação reconhece os testes instáveis.
+    h.state.gatesOk = true;
+    h.state.gatesNaPrincipal = true;
+    h.state.gatesInstaveis = true;
+    const consertosAntes = h.state.calls.filter((c) => c.permissionMode === "acceptEdits").length;
+    await applyAction(t.id, { action: "retry" });
+    await vi.waitFor(() => {
+      const x = store.getTask(t.id)!;
+      expect(x.status).toBe("falhou");
+      expect(x.error).toMatch(/instáveis/);
+    }, { timeout: 3000 });
+    expect(store.getTask(t.id)!.error).toMatch(/Seguir mesmo assim/);
+    expect(h.state.calls.filter((c) => c.permissionMode === "acceptEdits")).toHaveLength(consertosAntes);
+
+    await applyAction(t.id, { action: "aceitar_falha_principal" });
+    const depois = await esperaStep(t.id, "teste");
+    expect(depois.status).toBe("aguardando");
+    const testes = depois.gates.find((g) => g.name === "Testes")!;
+    expect(testes).toMatchObject({ ok: true });
+    expect(testes.testesInstaveis).toBeUndefined();
+  });
+
+  it("mensagemConsertoDesistiu: com falha na principal aponta o botão; sem, mostra o que a comparação concluiu", () => {
+    const naPrincipal = mensagemConsertoDesistiu("a falha já existe no projeto", [
+      { name: "Testes", command: "npm test", ok: false, durationMs: 1, falhaNaPrincipal: true },
+    ]);
+    expect(naPrincipal).toMatch(/Seguir mesmo assim/);
+    const sem = mensagemConsertoDesistiu("x", [
+      { name: "Testes", command: "npm test", ok: false, durationMs: 1, comparacao: "Comparação com a versão principal: não deu para liberar (os testes passam na versão principal e falham com a tarefa)." },
+    ]);
+    expect(sem).toMatch(/passam na versão principal/);
+    expect(sem).not.toMatch(/Seguir mesmo assim/);
   });
 
   it("aceitar_falha_principal só vale quando a falha foi confirmada na principal", async () => {

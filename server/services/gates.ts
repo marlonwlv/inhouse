@@ -172,6 +172,7 @@ async function reconferirTestes(
   const notas = [`Reconferência dos testes que falharam: não deu para liberar arquivo por arquivo (${r.motivo ?? "motivo desconhecido"}).`];
   let jaNaPrincipal = false;
   let errosSoNaTarefa: string[] | undefined;
+  let instavel = false;
   if (!r.definitivo && !opts.cancelado?.()) {
     // A suíte na principal leva o mesmo tempo que a da tarefa: o que sobrou do
     // limite, com piso de 2x o que ela levou (+2 min) e teto de um limite inteiro.
@@ -198,11 +199,14 @@ async function reconferirTestes(
       };
     }
     jaNaPrincipal = s.jaNaPrincipal;
+    instavel = !!s.instavel;
     errosSoNaTarefa = s.errosSoNaTarefa;
     notas.push(
-      jaNaPrincipal
-        ? `Comparação com a versão principal: os mesmos testes também falham lá, mas não deu para ter certeza de que é a mesma falha (${s.motivo}).`
-        : `Comparação com a versão principal: não deu para liberar (${s.motivo ?? "motivo desconhecido"}).`,
+      !jaNaPrincipal
+        ? `Comparação com a versão principal: não deu para liberar (${s.motivo ?? "motivo desconhecido"}).`
+        : instavel
+          ? `Comparação com a versão principal: lá também falham testes, e a tarefa não mexeu nos que falharam aqui — ${s.motivo}. A pessoa pode seguir mesmo assim.`
+          : `Comparação com a versão principal: os mesmos testes também falham lá, mas não deu para ter certeza de que é a mesma falha (${s.motivo}).`,
     );
   }
   const durationMs = falha.durationMs + (Date.now() - inicio);
@@ -210,7 +214,10 @@ async function reconferirTestes(
     ...falha,
     durationMs,
     output: lastLines([falha.output, ...notas].filter(Boolean).join("\n"), 60),
-    ...(jaNaPrincipal ? { falhaNaPrincipal: true, errosSoNaTarefa: errosSoNaTarefa ?? [] } : {}),
+    // A última nota (por que não liberou) também fica separada, para a mensagem
+    // da tarefa parada: o output pode ser cortado e a pessoa precisa ver isto.
+    comparacao: notas[notas.length - 1],
+    ...(jaNaPrincipal ? { falhaNaPrincipal: true, errosSoNaTarefa: errosSoNaTarefa ?? [], ...(instavel ? { testesInstaveis: true } : {}) } : {}),
   };
 }
 
