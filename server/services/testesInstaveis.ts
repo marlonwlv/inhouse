@@ -131,6 +131,7 @@ export class ColetorFalhas {
         const n = r.replace(/\\/g, "/").replace(/\/+$/, "");
         if (n) formas.add(n);
       };
+      add(raiz);
       add(resolve(raiz));
       try {
         add(realpathSync(raiz));
