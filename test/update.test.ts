@@ -70,7 +70,18 @@ vi.mock("../server/services/proc.js", () => ({
   },
 }));
 
-import { _esquecerVersaoRodando, aplicarUpdate, checarReabrir, checarUpdate, registrarVersaoRodando, ultimoUpdate } from "../server/services/update.js";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { _esquecerVersaoRodando, _usarArquivoVersao, aplicarUpdate, checarReabrir, checarUpdate, registrarVersaoRodando, ultimoUpdate, versaoDoConteudo } from "../server/services/update.js";
+
+const ARQ_VERSAO_REAL = join(process.cwd(), "VERSAO");
+/** Simula o VERSAO de um ZIP (ou do repo) com o conteúdo dado. */
+function versaoNoArquivo(conteudo: string): void {
+  const p = join(mkdtempSync(join(tmpdir(), "inhouse-versao-")), "VERSAO");
+  writeFileSync(p, conteudo);
+  _usarArquivoVersao(p);
+}
 
 afterEach(() => {
   Object.assign(h.state, {
@@ -87,7 +98,53 @@ afterEach(() => {
   });
   h.state.calls = [];
   _esquecerVersaoRodando();
+  _usarArquivoVersao(ARQ_VERSAO_REAL);
   delete process.env.INHOUSE_REINICIAVEL;
+});
+
+describe("versão em uso numa instalação pelo ZIP (sem git)", () => {
+  it("lê o commit do VERSAO preenchido pelo GitHub e mostra em Configurações", async () => {
+    h.state.isRepo = false;
+    versaoNoArquivo("de86737\n");
+    await registrarVersaoRodando();
+    expect(ultimoUpdate().versao).toBe("de86737");
+    const u = await checarUpdate();
+    expect(u).toMatchObject({ suportado: false, disponivel: false, versao: "de86737" });
+    expect(u.reabrir).toBeUndefined();
+    expect(await checarReabrir()).toMatchObject({ versao: "de86737" });
+    expect((await checarReabrir()).reabrir).toBeUndefined();
+  });
+
+  it("CRLF (Windows) e hash longo → versão curta", async () => {
+    h.state.isRepo = false;
+    versaoNoArquivo("DE86737AB12\r\n");
+    expect((await checarUpdate()).versao).toBe("de86737");
+  });
+
+  it("placeholder sem substituir, vazio ou sem arquivo → versão desconhecida (não mostra)", async () => {
+    h.state.isRepo = false;
+    for (const conteudo of ["$Format:%h$\n", "", "lixo qualquer"]) {
+      _esquecerVersaoRodando();
+      versaoNoArquivo(conteudo);
+      expect((await checarUpdate()).versao).toBeUndefined();
+      expect(ultimoUpdate().versao).toBeUndefined();
+    }
+    _esquecerVersaoRodando();
+    _usarArquivoVersao(join(tmpdir(), "nao-existe-inhouse", "VERSAO"));
+    expect((await checarUpdate()).versao).toBeUndefined();
+  });
+
+  it("clone git ignora o VERSAO e segue usando o commit do git", async () => {
+    versaoNoArquivo("1234567\n");
+    expect((await checarUpdate()).versao).toBe("aaaaaaa");
+  });
+
+  it("o VERSAO do repositório tem o placeholder do git archive e o .gitattributes pede a troca", async () => {
+    const { readFileSync } = await import("node:fs");
+    expect(readFileSync(ARQ_VERSAO_REAL, "utf8").trim()).toBe("$Format:%h$");
+    expect(versaoDoConteudo(readFileSync(ARQ_VERSAO_REAL, "utf8"))).toBeNull();
+    expect(readFileSync(join(process.cwd(), ".gitattributes"), "utf8")).toMatch(/^VERSAO export-subst$/m);
+  });
 });
 
 describe("versão em uso × versão do disco", () => {

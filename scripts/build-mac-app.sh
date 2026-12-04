@@ -35,6 +35,8 @@ echo "==> 1/6 Compilando o servidor (tsc)…"
 cp -R "$ROOT/public" "$SRV_OUT/public"
 cp -R "$ROOT/templates" "$SRV_OUT/templates"
 cp "$ROOT/package.json" "$ROOT/package-lock.json" "$SRV_OUT/"
+# Versão em uso (Configurações): o app não é clone git, então grava o commit no VERSAO.
+(cd "$ROOT" && git rev-parse --short=7 HEAD 2>/dev/null || echo desconhecida) > "$SRV_OUT/VERSAO"
 
 echo "==> 2/6 Dependências de produção…"
 (cd "$SRV_OUT" && npm ci --omit=dev --ignore-scripts --no-audit --no-fund >/dev/null)
