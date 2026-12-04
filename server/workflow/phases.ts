@@ -240,7 +240,11 @@ export function fixGatesPrompt(_task: Task, gates: GateResult[]): string {
         ? `### ${g.name} (comando: ${g.command}) — NÃO FALHOU: só passou do limite de tempo e foi interrompida.\n` +
           "Não tente consertar esta (nem rodando por partes): ela volta a rodar sozinha depois.\n" +
           (g.output ?? "")
-        : `### ${g.name} (comando: ${g.command})\n${g.output ?? "(sem saída registrada)"}`,
+        : g.falhaNaPrincipal
+          ? `### ${g.name} (comando: ${g.command}) — TAMBÉM FALHA NA VERSÃO PRINCIPAL, sem as mudanças desta tarefa.\n` +
+            "Não tente consertar esta: não é da tarefa (a pessoa decide se segue assim). Cuide só das outras.\n" +
+            (g.output ?? "")
+          : `### ${g.name} (comando: ${g.command})\n${g.output ?? "(sem saída registrada)"}`,
     )
     .join("\n\n");
   return [

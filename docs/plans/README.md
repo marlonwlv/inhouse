@@ -43,6 +43,7 @@ Cada plano abre com um cabeçalho: **título · categoria · data (YYYY-MM-DD) �
 
 - [Botão "Atualizar" trava com alterações locais](bugs/atualizar-trava-com-alteracoes-locais.md) — no Mac `~/inhouse` (clone) e `~/Inhouse` (projetos) são a mesma pasta e o atualizador recusava; agora arquivos novos não bloqueiam nem são tocados, versionados alterados vão para um stash nomeado (restaurado se o pull falhar) e as mensagens não têm jargão. **Status: Concluído** (2026-12-04).
 - [Verificação trava com teste instável](bugs/verificacao-trava-teste-instavel.md) — suíte com mocks compartilhados (Next.js/vitest) falhava em arquivos alheios a cada rodada e a tarefa ficava presa; agora os arquivos que falharam são reexecutados sozinhos e, se oscilam (ou já falhavam antes e não foram mexidos), o gate passa com ressalva. **Status: Concluído** (2026-12-04).
+- [Falha de testes que já existe na versão principal](bugs/aceitar-falha-que-ja-existe-na-principal.md) — erro de setup/parte compartilhada da suíte não era reconhecido pela reconferência e a pessoa não tinha como aceitar; agora a suíte inteira é comparada com a principal (libera com ⚠ quando é a mesma falha) e, na dúvida, o quadro vermelho oferece "Seguir mesmo assim". **Status: Concluído** (2026-12-04).
 
 ### design
 - [Redesign visual](design/redesign-visual.md) — moderno light & clean → accent monocromático → audit impeccable (UI v0.4.2). **Status: Concluído** (2026-08-06).

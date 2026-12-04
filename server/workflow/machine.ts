@@ -22,6 +22,7 @@ import { GATE_FIX_SAFETY_ROUNDS } from "../config.js";
 import { isFakeModelActive } from "../debug/flag.js";
 import { broadcast } from "../events.js";
 import { duracaoLegivel, runGates } from "../services/gates.js";
+import { MARCA_SAIDA_ORIGINAL, RESSALVA_ACEITA } from "../services/testesInstaveis.js";
 import {
   adicionarHealthPath,
   aprenderReceita,
@@ -166,6 +167,11 @@ function transcript(taskId: string, item: TranscriptItem): void {
   store.transcriptAppend(taskId, item);
   broadcast({ type: "transcript", taskId, item });
 }
+
+/** Testes falham, mas a mesma falha já existe na versão principal (texto para gente não técnica). */
+export const MSG_FALHA_NA_PRINCIPAL =
+  "Alguns testes do projeto falharam, mas os mesmos testes também falham na versão principal, sem a sua tarefa — provavelmente não é da sua mudança. " +
+  "Você pode clicar em \"Seguir mesmo assim\" (fica anotado na entrega para o time) ou pedir para o time consertar esses testes antes.";
 
 function sistema(taskId: string, text: string): void {
   transcript(taskId, { kind: "system", text, at: new Date().toISOString() });
@@ -648,7 +654,7 @@ async function runVerificacaoLeve(
 
   sistema(taskId, "Conferindo a mudança (verificação rápida, sem derrubar o preview)…");
   patch(taskId, { step: "verificacoes", status: "rodando", error: undefined });
-  const results = await runGates(taskId, task.worktreePath, { pastaPrincipal: project?.path, baseBranch: project?.defaultBranch, cancelado: () => cancelada(taskId) });
+  const results = await runGates(taskId, task.worktreePath, { pastaPrincipal: project?.path, baseBranch: project?.defaultBranch, cancelado: () => cancelada(taskId), falhaAceita: task.testesFalhaAceita });
   if (cancelada(taskId)) return false;
   const anteriores = (store.getTask(taskId)?.gates ?? []).filter((g) => !results.some((r) => r.name === g.name));
   patch(taskId, { gates: [...results, ...anteriores] });
@@ -664,7 +670,8 @@ async function runVerificacaoLeve(
     sistema(taskId, "A mudança quebrou uma verificação do projeto — indo para a verificação completa (o preview fica no ar).");
     // Escala SEM derrubar o preview; código mudou no conserto → re-aprovação
     // humana: pousa sempre no teste, mesmo que a origem fosse o Aprovar.
-    return runVerificacoes(taskId, { manterPreview: true });
+    // Os gates do projeto acabaram de rodar: a rodada 0 usa estes (não roda a suíte 2x).
+    return runVerificacoes(taskId, { manterPreview: true, gatesDoProjeto: results });
   }
 
   // Preview vivo: health-check sem stop/start; se caiu, tenta UM reinício.
@@ -1156,7 +1163,7 @@ async function runGateFix(taskId: string, falhas: GateResult[]): Promise<{ desis
  */
 async function runVerificacoes(
   taskId: string,
-  opts: { manterPreview?: boolean } = {},
+  opts: { manterPreview?: boolean; gatesDoProjeto?: GateResult[] } = {},
 ): Promise<boolean> {
   const inicial = store.getTask(taskId);
   if (!inicial) return false;
@@ -1180,12 +1187,18 @@ async function runVerificacoes(
     sistema(taskId, round === 0 ? "Rodando as verificações automáticas…" : "Reconferindo as verificações após a correção…");
 
     // 1) Gates do projeto — sempre re-rodam (rede de segurança barata).
+    // Round 0 de "Seguir mesmo assim": os gates do projeto acabaram de rodar e a
+    // pessoa aceitou a falha — não roda a suíte de novo à toa.
     const projeto = store.getProject(task.projectId);
-    const results = await runGates(taskId, task.worktreePath, {
-      pastaPrincipal: projeto?.path,
-      baseBranch: projeto?.defaultBranch,
-      cancelado: () => cancelada(taskId),
-    });
+    const results =
+      round === 0 && opts.gatesDoProjeto
+        ? opts.gatesDoProjeto
+        : await runGates(taskId, task.worktreePath, {
+            pastaPrincipal: projeto?.path,
+            baseBranch: projeto?.defaultBranch,
+            cancelado: () => cancelada(taskId),
+            falhaAceita: task.testesFalhaAceita,
+          });
     if (cancelada(taskId)) return false;
     // Preserva os skill-gates já aprovados na visão da tarefa (a UI segue mostrando-os).
     patch(taskId, { gates: [...results, ...passados.values()] });
@@ -1232,6 +1245,16 @@ async function runVerificacoes(
         taskId,
         `${mensagemSoTempo(falhas)} Clique em "Tentar de novo" (às vezes o computador estava ocupado). Se acontecer sempre, peça para aumentar o limite das verificações deste projeto (verificacoes.timeoutMinutos no inhouse.config.json).`,
       );
+      return false;
+    }
+
+    // 2c) A única falha é de testes que TAMBÉM falham na versão principal (sem a
+    // tarefa): o Claude não tem o que consertar na tarefa — mexer em testes de
+    // outras partes do app sairia do escopo. Devolve à pessoa, que pode seguir
+    // mesmo assim (botão) ou pedir ao time para consertar a principal.
+    if (falhas.every((g) => g.falhaNaPrincipal)) {
+      patch(taskId, { step: "verificacoes" });
+      fail(taskId, MSG_FALHA_NA_PRINCIPAL);
       return false;
     }
 
@@ -1501,12 +1524,19 @@ async function finalizarAjustesRevisao(taskId: string, voltarPara: Step): Promis
   const project = task ? store.getProject(task.projectId) : undefined;
   if (!task || !project || cancelada(taskId)) return false;
 
-  const results = await runGates(taskId, task.worktreePath, { pastaPrincipal: project.path, baseBranch: project.defaultBranch, cancelado: () => cancelada(taskId) });
+  const results = await runGates(taskId, task.worktreePath, { pastaPrincipal: project.path, baseBranch: project.defaultBranch, cancelado: () => cancelada(taskId), falhaAceita: task.testesFalhaAceita });
   if (cancelada(taskId)) return false;
   const anteriores = (store.getTask(taskId)?.gates ?? []).filter((g) => !results.some((r) => r.name === g.name));
   patch(taskId, { gates: [...results, ...anteriores] });
   const falhasAjuste = results.filter((g) => !g.ok);
-  if (falhasAjuste.length > 0) {
+  // Testes que também falham na versão principal não são dos ajustes: o PR já
+  // está com o time, que revisa — envia com o aviso (senão ficaria travado aqui).
+  if (falhasAjuste.length > 0 && falhasAjuste.every((g) => g.falhaNaPrincipal)) {
+    sistema(
+      taskId,
+      "Alguns testes do projeto falharam, mas os mesmos testes também falham na versão principal, sem os ajustes. Enviando os ajustes ao time mesmo assim, com este aviso.",
+    );
+  } else if (falhasAjuste.length > 0) {
     sistema(
       taskId,
       falhasAjuste.every((g) => g.timedOut)
@@ -2282,6 +2312,46 @@ export async function applyAction(taskId: string, action: TaskAction): Promise<T
       } else {
         throw new Error("Este passo não pode ser re-executado.");
       }
+      break;
+    }
+
+    case "aceitar_falha_principal": {
+      const testes = (task.gates ?? []).find((g) => g.name === "Testes" && !g.ok && g.falhaNaPrincipal);
+      if (task.status !== "falhou" || task.step !== "verificacoes" || !testes) {
+        throw new Error("Só dá para seguir assim quando a verificação dos testes falhou com uma falha que também existe na versão principal.");
+      }
+      const aceito: GateResult = {
+        ...testes,
+        ok: true,
+        falhaNaPrincipal: undefined,
+        errosSoNaTarefa: undefined,
+        ressalva: RESSALVA_ACEITA,
+        output: [
+          "A pessoa escolheu seguir mesmo assim: estes testes também falham na versão principal do projeto, sem as mudanças da tarefa.",
+          MARCA_SAIDA_ORIGINAL,
+          testes.output ?? "",
+        ].join("\n"),
+      };
+      const nomesProjeto = new Set(["TypeScript", "Lint", "Testes"]);
+      const doProjeto = (task.gates ?? []).filter((g) => nomesProjeto.has(g.name)).map((g) => (g === testes ? aceito : g));
+      pausaManual.delete(taskId);
+      patch(taskId, {
+        testesFalhaAceita: [...new Set([...(task.testesFalhaAceita ?? []), ...(testes.errosSoNaTarefa ?? [])])],
+        gates: (task.gates ?? []).map((g) => (g === testes ? aceito : g)),
+        status: "rodando",
+        gateFixRounds: 0,
+        error: undefined,
+        pausadaPorTempo: undefined,
+        pausadaManual: undefined,
+      });
+      broadcast({ type: "gate_result", taskId, gate: aceito });
+      sistema(
+        taskId,
+        "Você escolheu seguir mesmo assim: os testes que falham também falham na versão principal do projeto (não foi a sua tarefa). Isso fica anotado na entrega para o time saber. Seguindo…",
+      );
+      // Preview no ar (a falha veio da verificação rápida do "Seu teste"): não derruba.
+      const manterPreview = previewStatus(taskId).status === "no_ar";
+      fireAndForget(taskId, () => runVerificacoes(taskId, { gatesDoProjeto: doProjeto, manterPreview }));
       break;
     }
 
