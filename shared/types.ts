@@ -106,6 +106,12 @@ export interface GateResult {
   durationMs: number;
   /** A verificação foi interrompida por passar do limite de tempo (não é falha do comando). */
   timedOut?: boolean;
+  /**
+   * Passou com ressalva: o comando falhou, mas só em testes que oscilam (passam
+   * rodando sozinhos) ou que já falhavam antes da tarefa e não foram mexidos por
+   * ela. Texto simples para a pessoa; o detalhe técnico vai em `output`.
+   */
+  ressalva?: string;
 }
 
 /** Porte da tarefa, julgado na espec (triagem): decide quais skills de plano rodam. */

@@ -52,6 +52,12 @@ espec → plano → aprovacao(H) → execucao → verificacoes → teste(H) → 
   inhouse.config.json, 1–240) e roda em grupo de processos próprio: no estouro a árvore inteira
   cai e o resultado sai `timedOut`. Se as únicas falhas forem estouro de tempo, não há
   auto-correção — a tarefa para com a mensagem "foi só o tempo" e o retry re-roda os gates.
+  Testes instáveis (`server/services/testesInstaveis.ts`): quando o gate "Testes" falha, os
+  arquivos que falharam (FAIL do vitest/jest, com prefixo do turbo, caminhos POSIX/Windows) são
+  reexecutados um a um, em processo próprio. Se todos passam sozinhos — ou os que seguem falhando
+  também falham na base (worktree temporário no merge-base, node_modules emprestado) e não foram
+  mexidos pela tarefa — o gate sai `ok` com `ressalva` (chip "⚠", nota no PR). Sem arquivos
+  identificáveis, erro solto ou runner desconhecido → falha como antes.
 - **teste** (humano): usuário abre preview e aprova (approve_test) ou request_changes{msg}
   (volta pra execucao com a mensagem).
 - **publicar** (humano): merge da branch no main (git merge --no-ff no checkout principal).

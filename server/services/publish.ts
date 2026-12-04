@@ -13,6 +13,7 @@ import { removeEspaco } from "./worktrees.js";
 import { guardarPendencias, listaCurta } from "./pastaPrincipal.js";
 import { classificarErroGitHub, repoDaUrl } from "./githubErro.js";
 import type { ErroGitHub } from "./githubErro.js";
+import { MARCA_SAIDA_ORIGINAL } from "./testesInstaveis.js";
 
 function sistema(taskId: string, text: string): void {
   const item = { kind: "system" as const, text, at: new Date().toISOString() };
@@ -233,6 +234,14 @@ export interface ResultadoPR {
   erro?: ErroGitHub;
 }
 
+/** Verificações que passaram com ressalva viram nota no PR (o time precisa saber). */
+export function notaRessalvas(task: Pick<Task, "gates">): string {
+  const com = (task.gates ?? []).filter((g) => g.ok && g.ressalva);
+  if (com.length === 0) return "";
+  const linhas = com.map((g) => `- **${g.name}**: ${g.ressalva}${g.output ? `\n  ${g.output.split(MARCA_SAIDA_ORIGINAL)[0]!.trim()}` : ""}`);
+  return `\n\n### Verificações com ressalva\n${linhas.join("\n")}`;
+}
+
 const RE_PR = /https:\/\/github\.com\/\S+\/pull\/\d+/;
 
 /**
@@ -261,7 +270,7 @@ async function publicarComoPR(task: Task, project: Project): Promise<ResultadoPR
         "--title",
         `Tarefa: ${task.title}`,
         "--body",
-        `Criado pelo Inhouse\n\n${task.description}`,
+        `Criado pelo Inhouse\n\n${task.description}${notaRessalvas(task)}`,
         "--head",
         task.branch,
         "--base",

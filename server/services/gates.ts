@@ -13,6 +13,7 @@ import { broadcast } from "../events.js";
 import { transcriptAppend } from "../store.js";
 import { timeoutVerificacoesMs } from "../workflow/config.js";
 import { lastLines } from "./proc.js";
+import { ColetorFalhas, MARCA_SAIDA_ORIGINAL, RESSALVA_INSTAVEIS, reconferirFalhas } from "./testesInstaveis.js";
 
 /** Minutos legíveis para as mensagens ("30 minutos", "1 minuto", "90 segundos"). */
 export function duracaoLegivel(ms: number): string {
@@ -63,7 +64,7 @@ function reportarGate(taskId: string, result: GateResult): void {
   const item = {
     kind: "system" as const,
     text: `Verificação ${result.name}: ${
-      result.ok ? "passou" : result.timedOut ? "não terminou a tempo (limite de tempo esgotado)" : "falhou"
+      result.ok ? (result.ressalva ? `passou com ressalva — ${result.ressalva}` : "passou") : result.timedOut ? "não terminou a tempo (limite de tempo esgotado)" : "falhou"
     }`,
     at: new Date().toISOString(),
   };
@@ -79,7 +80,14 @@ function reportarGate(taskId: string, result: GateResult): void {
 export async function runGates(
   taskId: string,
   worktreePath: string,
-  opts: { pastaPrincipal?: string; timeoutMs?: number } = {},
+  opts: {
+    pastaPrincipal?: string;
+    timeoutMs?: number;
+    /** Branch principal do projeto (base para "já falhava antes da tarefa"). */
+    baseBranch?: string;
+    /** Tarefa cancelada: a reconferência dos testes para de abrir processos. */
+    cancelado?: () => boolean;
+  } = {},
 ): Promise<GateResult[]> {
   // Modo debug: resultados canned por cenário (null = o cenário pede gates reais).
   const canned = isFakeModelActive() ? fakeGateResults(taskId) : null;
@@ -91,14 +99,67 @@ export async function runGates(
   const timeoutMs = opts.timeoutMs ?? timeoutVerificacoesMs(worktreePath, opts.pastaPrincipal);
   const results: GateResult[] = [];
   for (const gate of detectGates(worktreePath)) {
-    const result = await runGate(gate, worktreePath, timeoutMs);
+    let result = await runGate(gate, worktreePath, timeoutMs);
+    if (gate.name === "Testes" && !result.ok && !result.timedOut && result.coletor) {
+      result = await reconferirTestes(taskId, worktreePath, result, timeoutMs, opts);
+    }
+    delete result.coletor;
     results.push(result);
     reportarGate(taskId, result);
   }
   return results;
 }
 
-function runGate(gate: { name: string; command: string[] }, cwd: string, timeoutMs: number): Promise<GateResult> {
+/** Mensagem de sistema no transcript (progresso da reconferência). */
+function avisar(taskId: string, text: string): void {
+  const item = { kind: "system" as const, text, at: new Date().toISOString() };
+  transcriptAppend(taskId, item);
+  broadcast({ type: "transcript", taskId, item });
+}
+
+/**
+ * O gate de testes falhou: reexecuta sozinhos só os arquivos que falharam. Se a
+ * falha é de teste que oscila (ou já quebrado antes, fora do que a tarefa mexeu),
+ * aprova com ressalva; senão devolve a falha original intacta.
+ */
+async function reconferirTestes(
+  taskId: string,
+  cwd: string,
+  falha: GateComColetor,
+  timeoutMs: number,
+  opts: { baseBranch?: string; cancelado?: () => boolean },
+): Promise<GateComColetor> {
+  const inicio = Date.now();
+  // O que sobrou do limite da verificação, com um piso (até 10 min) para a suíte
+  // que demorou quase o limite todo ainda poder ser reconferida.
+  const orcamentoMs = Math.max(timeoutMs - falha.durationMs, Math.min(timeoutMs, 10 * 60_000));
+  const r = await reconferirFalhas({
+    worktree: cwd,
+    coletor: falha.coletor!,
+    baseBranch: opts.baseBranch,
+    orcamentoMs,
+    aviso: (t) => avisar(taskId, t),
+    cancelado: opts.cancelado,
+  });
+  const durationMs = falha.durationMs + (Date.now() - inicio);
+  if (!r.aprovado) {
+    const nota = `Reconferência dos testes que falharam: não deu para liberar (${r.motivo ?? "motivo desconhecido"}).`;
+    return { ...falha, durationMs, output: lastLines([falha.output, nota].filter(Boolean).join("\n"), 60) };
+  }
+  return {
+    name: falha.name,
+    command: falha.command,
+    ok: true,
+    durationMs,
+    ressalva: RESSALVA_INSTAVEIS,
+    // O detalhe vem antes da marca; a saída original fica para quem quiser conferir.
+    output: [r.detalhe, MARCA_SAIDA_ORIGINAL, lastLines(falha.output ?? "", 40)].join("\n"),
+  };
+}
+
+type GateComColetor = GateResult & { coletor?: ColetorFalhas };
+
+function runGate(gate: { name: string; command: string[] }, cwd: string, timeoutMs: number): Promise<GateComColetor> {
   return new Promise((resolve) => {
     const inicio = Date.now();
     const [cmd, ...args] = gate.command;
@@ -116,9 +177,13 @@ function runGate(gate: { name: string; command: string[] }, cwd: string, timeout
       stdio: ["ignore", "pipe", "pipe"],
     });
     let out = "";
+    // Testes: guarda (de TODO o output, não só do final) quais arquivos falharam.
+    const coletor = gate.name === "Testes" ? new ColetorFalhas() : undefined;
     const coleta = (d: Buffer) => {
+      const texto = String(d);
+      coletor?.add(texto);
       // Mantém só o final do output para não acumular memória em logs longos.
-      out = lastLines(out + String(d), 200);
+      out = lastLines(out + texto, 200);
     };
     child.stdout?.on("data", coleta);
     child.stderr?.on("data", coleta);
@@ -131,7 +196,7 @@ function runGate(gate: { name: string; command: string[] }, cwd: string, timeout
 
     const fim = (ok: boolean, extra?: string) => {
       clearTimeout(timer);
-      const result: GateResult = {
+      const result: GateComColetor = {
         name: gate.name,
         command: gate.command.join(" "),
         ok,
@@ -139,6 +204,10 @@ function runGate(gate: { name: string; command: string[] }, cwd: string, timeout
       };
       if (!ok) result.output = lastLines([out, extra].filter(Boolean).join("\n"), 60);
       if (estourou) result.timedOut = true;
+      if (!ok && coletor) {
+        coletor.fim();
+        result.coletor = coletor;
+      }
       resolve(result);
     };
 

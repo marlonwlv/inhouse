@@ -41,6 +41,8 @@ Cada plano abre com um cabeçalho: **título · categoria · data (YYYY-MM-DD) �
 - [Verificações falham só por estourar 5 min](bugs/verificacoes-estouram-5-minutos.md) — limite fixo de 5 min derrubava suítes grandes de monorepo e o Claude tentava "consertar" testes que passavam; agora 30 min por padrão, configurável (`verificacoes.timeoutMinutos`), estouro marcado como tempo (sem auto-conserto) e corte derruba a árvore de processos. **Status: Concluído** (2026-11-23).
 - [Publicar trava com pasta principal suja](bugs/publicar-trava-pasta-principal-suja.md) — a preparação deixava lockfile/.env soltos na pasta principal e o publish (app sem GitHub) recusava para sempre; agora .env/gerados ficam ignorados localmente e o resto é guardado num commit antes do merge. **Status: Concluído** (2026-11-23).
 
+- [Verificação trava com teste instável](bugs/verificacao-trava-teste-instavel.md) — suíte com mocks compartilhados (Next.js/vitest) falhava em arquivos alheios a cada rodada e a tarefa ficava presa; agora os arquivos que falharam são reexecutados sozinhos e, se oscilam (ou já falhavam antes e não foram mexidos), o gate passa com ressalva. **Status: Concluído** (2026-12-04).
+
 ### design
 - [Redesign visual](design/redesign-visual.md) — moderno light & clean → accent monocromático → audit impeccable (UI v0.4.2). **Status: Concluído** (2026-08-06).
 - [Polimento de UI (detalhes)](design/polimento-ui-detalhes.md) — chevron colado, losango cortado, etapas encavaladas + porteira-que-falha (bug de cor) + emojis; diagnóstico → design review (7 dim + voz independente) → implementação. **Status: Concluído** (2026-08-06).

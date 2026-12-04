@@ -1713,7 +1713,9 @@ function gateChips(t) {
     .map((g) =>
       g.timedOut
         ? `<span class="chip bad" title="Não terminou a tempo — não é erro de teste">${esc(g.name)} ⏱</span>`
-        : `<span class="chip ${g.ok ? "ok" : "bad"}">${esc(g.name)} ${g.ok ? "✓" : "✗"}</span>`,
+        : g.ok && g.ressalva
+          ? `<span class="chip warn" title="${esc(g.ressalva)}">${esc(g.name)} ✓ ⚠</span>`
+          : `<span class="chip ${g.ok ? "ok" : "bad"}">${esc(g.name)} ${g.ok ? "✓" : "✗"}</span>`,
     )
     .join("");
 }
