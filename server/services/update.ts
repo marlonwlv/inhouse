@@ -2,8 +2,13 @@
  * Aviso de versão nova do próprio Inhouse. Só funciona quando a instalação é um
  * clone git com `origin` (o caminho recomendado no README). Degrada em silêncio
  * para instalações por ZIP ou quando está offline — nunca derruba nada.
+ *
+ * A VERSÃO EM USO aparece em qualquer instalação: no clone vem do git
+ * (rev-parse HEAD); no ZIP vem do arquivo VERSAO, que o GitHub preenche com o
+ * commit ao gerar o ZIP (`VERSAO export-subst` no .gitattributes).
  */
 import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { UpdateInfo } from "../../shared/types.js";
@@ -26,8 +31,45 @@ let cache: UpdateInfo = { suportado: false, disponivel: false, atras: 0 };
 
 export function ultimoUpdate(): UpdateInfo {
   // Antes da primeira checagem (com rede) terminar, já diz a versão em uso.
-  return cache.versao || !versaoRodando ? cache : { ...cache, versao: versaoRodando.slice(0, 7) };
+  const v = versaoExibida();
+  return cache.versao || !v ? cache : { ...cache, versao: v };
 }
+
+/**
+ * Arquivo VERSAO: no repositório guarda o placeholder `$Format:%h$`; no ZIP do
+ * GitHub (git archive + export-subst) vira o commit curto. Placeholder literal,
+ * vazio ou ilegível = versão desconhecida.
+ */
+let arquivoVersao = join(REPO_ROOT, "VERSAO");
+
+/** Só para testes: aponta para outro arquivo VERSAO. */
+export function _usarArquivoVersao(caminho: string): void {
+  arquivoVersao = caminho;
+}
+
+/** Commit curto lido do conteúdo do VERSAO, ou null se não for um commit. */
+export function versaoDoConteudo(conteudo: string): string | null {
+  const v = conteudo.trim();
+  return /^[0-9a-f]{7,40}$/i.test(v) ? v.slice(0, 7).toLowerCase() : null;
+}
+
+function versaoDoArquivo(): string | null {
+  try {
+    return versaoDoConteudo(readFileSync(arquivoVersao, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+/** Versão em uso para mostrar (curta): do git no clone, do VERSAO no ZIP. */
+function versaoExibida(): string | null {
+  if (versaoRodando) return versaoRodando.slice(0, 7);
+  if (versaoRodando === null) return versaoZip ?? null;
+  return null;
+}
+
+/** Versão lida do VERSAO no boot (só quando não é clone git). */
+let versaoZip: string | null | undefined;
 
 /**
  * Commit que ESTE processo carregou ao subir. O "Atualizar" faz git pull, mas o
@@ -45,12 +87,17 @@ async function headDoDisco(): Promise<string | null> {
 /** Só para testes: esquece o commit em uso. */
 export function _esquecerVersaoRodando(): void {
   versaoRodando = undefined;
+  versaoZip = undefined;
 }
 
 /** Grava o commit em uso (uma vez, no boot). Idempotente. */
 export async function registrarVersaoRodando(): Promise<void> {
   if (versaoRodando !== undefined) return;
-  versaoRodando = (await ehRepoInhouse()) ? await headDoDisco() : null;
+  const repo = await ehRepoInhouse();
+  versaoRodando = repo ? await headDoDisco() : null;
+  // Sem git (instalado pelo ZIP): a versão vem do VERSAO, lida uma vez no boot —
+  // é a do código carregado. Sem "reabrir": não há git para comparar.
+  versaoZip = repo ? null : versaoDoArquivo();
 }
 
 /**
@@ -73,7 +120,8 @@ async function branchAtual(): Promise<string> {
 export async function checarUpdate(): Promise<UpdateInfo> {
   await registrarVersaoRodando();
   if (!(await ehRepoInhouse())) {
-    cache = { suportado: false, disponivel: false, atras: 0 };
+    const v = versaoExibida();
+    cache = { suportado: false, disponivel: false, atras: 0, ...(v ? { versao: v } : {}) };
     return cache;
   }
   const branch = await branchAtual();

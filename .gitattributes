@@ -15,3 +15,8 @@
 *.icns binary
 *.woff2 binary
 *.woff binary
+
+# Versão em uso para quem instala pelo ZIP: o GitHub troca o $Format:%h$ do
+# arquivo VERSAO pelo commit ao gerar o ZIP (git archive). No clone, o InHouse
+# usa o git e ignora o placeholder.
+VERSAO export-subst
