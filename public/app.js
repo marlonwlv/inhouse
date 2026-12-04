@@ -1316,7 +1316,7 @@ function stepAtualDesde(t) {
 }
 
 /* Diálogo de confirmação reutilizável (<dialog> nativo). Resolve true/false. */
-function confirmar({ titulo, corpo, textoConfirmar = "Confirmar", perigo = false }) {
+function confirmar({ titulo, corpo, textoConfirmar = "Confirmar", perigo = false, soAviso = false }) {
   return new Promise((resolve) => {
     const dlg = document.createElement("dialog");
     dlg.className = "cancel-dialog";
@@ -1324,7 +1324,7 @@ function confirmar({ titulo, corpo, textoConfirmar = "Confirmar", perigo = false
       <h3>${esc(titulo)}</h3>
       <p>${esc(corpo)}</p>
       <div class="dlg-acts">
-        <button value="nao" class="btn sm ghost">Voltar</button>
+        ${soAviso ? "" : `<button value="nao" class="btn sm ghost">Voltar</button>`}
         <button value="sim" class="btn sm ${perigo ? "danger" : "primary"}">${esc(textoConfirmar)}</button>
       </div>
     </form>`;
@@ -3364,7 +3364,7 @@ const actions = {
     if (state.busy.update) return;
     const ok = await confirmar({
       titulo: "Atualizar o Inhouse?",
-      corpo: "Vou baixar a versão nova (git pull). Depois é só fechar e abrir o Inhouse de novo pra aplicar. Suas tarefas e dados não são afetados.",
+      corpo: "Vou baixar a versão nova. Depois é só fechar e abrir o Inhouse de novo pra aplicar. Suas tarefas, projetos e dados não são afetados.",
       textoConfirmar: "Atualizar",
     });
     if (!ok) return;
@@ -3375,10 +3375,12 @@ const actions = {
     if (r?.ok) {
       state.update = { ...state.update, disponivel: false };
       renderUpdatePill();
-      await confirmar({ titulo: "Atualizado!", corpo: r.mensagem, textoConfirmar: "Entendi" });
+      await confirmar({ titulo: "Atualizado!", corpo: r.mensagem, textoConfirmar: "Entendi", soAviso: true });
     } else {
       renderUpdatePill();
-      if (r) toast(r.mensagem);
+      // Em janela (não toast): a mensagem pode trazer o link da versão nova, e quem
+      // não é técnico precisa de tempo para ler.
+      if (r) await confirmar({ titulo: "Não deu para atualizar", corpo: r.mensagem, textoConfirmar: "Entendi", soAviso: true });
     }
   },
   "theme-toggle": () => {

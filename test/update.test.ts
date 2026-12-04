@@ -1,6 +1,7 @@
 /**
  * Aviso de versão nova (via git), com o proc mockado: detecta commits atrás,
- * degrada quando não é clone git, e recusa atualizar com a árvore suja.
+ * degrada quando não é clone git, guarda alterações versionadas num stash e
+ * nunca mexe em arquivos novos (projetos do usuário dentro da pasta, no Mac).
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -10,7 +11,18 @@ const h = vi.hoisted(() => {
       super(stderr || "run error");
     }
   }
-  const state = { isRepo: true, hasOrigin: true, dirty: false, atras: 0, pullFails: false, calls: [] as string[][] };
+  const state = {
+    isRepo: true,
+    hasOrigin: true,
+    dirty: false,
+    untracked: false,
+    atras: 0,
+    pullFails: false,
+    pullErro: "Automatic merge failed",
+    stashFails: false,
+    stashes: [] as string[],
+    calls: [] as string[][],
+  };
   return { RunError, state };
 });
 
@@ -23,14 +35,31 @@ vi.mock("../server/services/proc.js", () => ({
     if (args[0] === "rev-parse" && args[1] === "--is-inside-work-tree") return h.state.isRepo ? "true" : null;
     if (args[0] === "remote" && args[1] === "get-url") return h.state.hasOrigin ? "https://github.com/x/y.git" : null;
     if (args[0] === "rev-parse" && args[1] === "--abbrev-ref") return "main";
-    if (args[0] === "status") return h.state.dirty ? " M arquivo.ts" : "";
+    if (args[0] === "status") {
+      const linhas: string[] = [];
+      if (h.state.dirty) linhas.push(" M package-lock.json");
+      if (h.state.untracked && !args.includes("--untracked-files=no")) linhas.push("?? meu-projeto/");
+      return linhas.join("\n");
+    }
+    const i = args.indexOf("stash");
+    if (i >= 0 && args[i + 1] === "list") return h.state.stashes.map((m, n) => `sha${n} ${args[i + 2]?.includes("%gd") ? `stash@{${n}}` : m}`).join("\n");
+    if (i >= 0 && args[i + 1] === "apply") return "";
+    if (i >= 0 && args[i + 1] === "drop") {
+      h.state.stashes.splice(0, 1);
+      return "";
+    }
     if (args[0] === "fetch") return "";
     if (args[0] === "rev-list") return String(h.state.atras);
     return "";
   },
   git: async (_cwd: string, ...args: string[]) => {
     h.state.calls.push(args);
-    if (args[0] === "pull" && h.state.pullFails) throw new h.RunError("", "Automatic merge failed");
+    if (args[0] === "pull" && h.state.pullFails) throw new h.RunError("", h.state.pullErro);
+    const i = args.indexOf("stash");
+    if (i >= 0 && args[i + 1] === "push") {
+      if (h.state.stashFails) throw new h.RunError("", "fatal: stash falhou");
+      h.state.stashes.unshift(args[args.indexOf("-m") + 1] ?? "");
+    }
     return "";
   },
 }));
@@ -38,7 +67,17 @@ vi.mock("../server/services/proc.js", () => ({
 import { aplicarUpdate, checarUpdate } from "../server/services/update.js";
 
 afterEach(() => {
-  Object.assign(h.state, { isRepo: true, hasOrigin: true, dirty: false, atras: 0, pullFails: false });
+  Object.assign(h.state, {
+    isRepo: true,
+    hasOrigin: true,
+    dirty: false,
+    untracked: false,
+    atras: 0,
+    pullFails: false,
+    pullErro: "Automatic merge failed",
+    stashFails: false,
+    stashes: [],
+  });
   h.state.calls = [];
 });
 
@@ -66,25 +105,75 @@ describe("checarUpdate", () => {
   });
 });
 
+const fez = (sub: string) => h.state.calls.some((c) => c.includes(sub) && c.indexOf(sub) === c.indexOf("stash") + 1 && c.includes("stash"));
+const pullou = () => h.state.calls.some((c) => c[0] === "pull" && c.includes("--ff-only"));
+
 describe("aplicarUpdate", () => {
-  it("árvore suja → recusa e NÃO faz pull (não engole alterações locais)", async () => {
+  it("arquivo versionado alterado → guarda num stash nomeado e atualiza", async () => {
     h.state.dirty = true;
     const r = await aplicarUpdate();
-    expect(r.ok).toBe(false);
-    expect(r.mensagem).toMatch(/alterações locais/i);
-    expect(h.state.calls.some((c) => c[0] === "pull")).toBe(false);
+    expect(r.ok).toBe(true);
+    expect(r.mensagem).toMatch(/feche e abra/i);
+    const push = h.state.calls.find((c) => c.includes("stash") && c.includes("push"))!;
+    expect(push).toBeDefined();
+    expect(push.join(" ")).toMatch(/-m inhouse-auto-update \d{4}-/);
+    expect(push).not.toContain("-u"); // nunca guarda (some) arquivos novos do usuário
+    expect(pullou()).toBe(true);
+    expect(fez("apply")).toBe(false); // continua guardado; não reaplica sobre a versão nova
+    expect(h.state.stashes).toHaveLength(1);
+  });
+
+  it("só arquivos novos (projetos dentro da pasta, no Mac) → atualiza sem stash nem clean", async () => {
+    h.state.untracked = true;
+    const r = await aplicarUpdate();
+    expect(r.ok).toBe(true);
+    expect(h.state.calls.some((c) => c.includes("stash"))).toBe(false);
+    expect(h.state.calls.some((c) => c.includes("clean"))).toBe(false);
+    expect(pullou()).toBe(true);
   });
 
   it("árvore limpa → git pull --ff-only e pede reiniciar", async () => {
     const r = await aplicarUpdate();
     expect(r.ok).toBe(true);
     expect(r.mensagem).toMatch(/feche e abra/i);
-    expect(h.state.calls.some((c) => c[0] === "pull" && c.includes("--ff-only"))).toBe(true);
+    expect(pullou()).toBe(true);
+    expect(h.state.calls.some((c) => c.includes("stash"))).toBe(false);
   });
 
-  it("pull falha → devolve erro amigável, não lança", async () => {
+  it("pull falha com alterações guardadas → devolve as alterações (apply + drop) e não lança", async () => {
+    h.state.dirty = true;
     h.state.pullFails = true;
     const r = await aplicarUpdate();
     expect(r.ok).toBe(false);
+    expect(fez("apply")).toBe(true);
+    expect(fez("drop")).toBe(true);
+    expect(h.state.stashes).toHaveLength(0);
+    expect(r.mensagem).not.toMatch(/\bgit\b|pull|stash/i);
+    expect(r.mensagem).toMatch(/nada foi apagado/i);
+  });
+
+  it("sem internet → mensagem simples, sem jargão", async () => {
+    h.state.pullFails = true;
+    h.state.pullErro = "fatal: unable to access 'https://github.com/x/y.git/': Could not resolve host: github.com";
+    const r = await aplicarUpdate();
+    expect(r.ok).toBe(false);
+    expect(r.mensagem).toMatch(/internet/i);
+    expect(r.mensagem).not.toMatch(/\bgit\b|pull/i);
+  });
+
+  it("stash falha → não faz pull e explica sem jargão", async () => {
+    h.state.dirty = true;
+    h.state.stashFails = true;
+    const r = await aplicarUpdate();
+    expect(r.ok).toBe(false);
+    expect(pullou()).toBe(false);
+    expect(r.mensagem).not.toMatch(/\bgit\b|pull|stash/i);
+  });
+
+  it("não é clone git → aponta o ZIP", async () => {
+    h.state.isRepo = false;
+    const r = await aplicarUpdate();
+    expect(r.ok).toBe(false);
+    expect(r.mensagem).toContain("archive/refs/heads/main.zip");
   });
 });

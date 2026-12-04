@@ -46,28 +46,75 @@ export async function checarUpdate(): Promise<UpdateInfo> {
   return cache;
 }
 
+/** Identidade só para o stash funcionar em Mac/Windows sem user.name configurado. */
+const IDENTIDADE = ["-c", "user.name=Inhouse", "-c", "user.email=inhouse@localhost"];
+
+/** Link do ZIP da versão mais nova (caminho manual quando o automático não dá). */
+export const ZIP_URL = "https://github.com/marlonwlv/inhouse/archive/refs/heads/main.zip";
+const LAUNCHER = process.platform === "win32" ? "inhouse.cmd" : "inhouse.command";
+
+/** Traduz a falha do git para uma frase sem jargão, para quem não é técnico. */
+export function mensagemFalha(detalhe: string): string {
+  if (/could not resolve host|unable to access|network|timed out|connection/i.test(detalhe)) {
+    return "Não deu para baixar a versão nova: parece que o computador está sem internet. Confira a internet e clique em Atualizar de novo.";
+  }
+  if (/untracked working tree files would be overwritten/i.test(detalhe)) {
+    return `Não deu para atualizar sozinho: há uma pasta ou arquivo seu dentro da pasta do InHouse com o mesmo nome de um arquivo novo dele. Nada foi apagado. Para atualizar, baixe a versão nova em ${ZIP_URL} e abra o ${LAUNCHER} de dentro dela.`;
+  }
+  return `Não deu para atualizar sozinho. Nada foi apagado. Tente de novo em alguns minutos; se continuar, baixe a versão nova em ${ZIP_URL} e abra o ${LAUNCHER} de dentro dela.`;
+}
+
+function detalheDe(err: unknown): string {
+  return err instanceof RunError ? `${err.stderr}\n${err.stdout}\n${err.message}` : String(err);
+}
+
 /**
- * Atualiza o Inhouse com `git pull --ff-only`. Recusa se a pasta estiver suja
- * (não engole alterações locais). Requer reiniciar o server para aplicar.
+ * Atualiza o Inhouse com `git pull --ff-only` sem nunca travar quem não é técnico:
+ *
+ * - Arquivos NOVOS (não versionados) não contam como "alteração": no Mac a pasta
+ *   de projetos `~/Inhouse` e o clone `~/inhouse` costumam ser a MESMA pasta
+ *   (disco sem diferença de maiúsculas), então os projetos do usuário moram
+ *   dentro do clone. Nunca mexemos neles (nada de `stash -u` nem `clean`).
+ * - Arquivos versionados alterados (lock reescrito pelo npm, edição sem querer)
+ *   são guardados num stash nomeado `inhouse-auto-update <data>` antes do pull.
+ *   Se o pull falhar, o stash volta para a pasta; se der certo, fica guardado
+ *   (recuperável com `git stash list`), sem conflito na versão nova.
  */
 export async function aplicarUpdate(): Promise<{ ok: boolean; mensagem: string }> {
   if (!(await ehRepoInhouse())) {
-    return { ok: false, mensagem: "Esta instalação não é um clone git; baixe a versão nova manualmente." };
-  }
-  const sujo = await tryGit(REPO_ROOT, "status", "--porcelain");
-  if (sujo && sujo.trim().length > 0) {
     return {
       ok: false,
-      mensagem: "Há alterações locais no Inhouse. Guarde ou descarte antes de atualizar (git pull).",
+      mensagem: `Esta instalação não veio do GitHub, então não atualiza sozinha. Baixe a versão nova em ${ZIP_URL} e abra o ${LAUNCHER} de dentro dela.`,
     };
   }
   const branch = await branchAtual();
+  const alterados = await tryGit(REPO_ROOT, "status", "--porcelain", "--untracked-files=no");
+  let stash: string | null = null;
+  if (alterados && alterados.trim().length > 0) {
+    const tag = `inhouse-auto-update ${new Date().toISOString()}`;
+    try {
+      await git(REPO_ROOT, ...IDENTIDADE, "stash", "push", "-m", tag);
+      const lista = (await tryGit(REPO_ROOT, "stash", "list", "--format=%H %gs")) ?? "";
+      stash = lista.split("\n").find((l) => l.includes(tag))?.split(" ")[0] ?? null;
+    } catch (err) {
+      return { ok: false, mensagem: mensagemFalha(detalheDe(err)) };
+    }
+  }
   try {
     await git(REPO_ROOT, "pull", "--ff-only", "origin", branch);
   } catch (err) {
-    const detalhe = err instanceof RunError ? err.stderr.trim() || err.message : String(err);
-    return { ok: false, mensagem: `Não deu para atualizar automaticamente: ${detalhe}` };
+    // Devolve as alterações do usuário para a pasta, como estavam antes.
+    if (stash) await restaurar(stash);
+    return { ok: false, mensagem: mensagemFalha(detalheDe(err)) };
   }
   await checarUpdate();
   return { ok: true, mensagem: "Atualizado! Feche e abra o Inhouse de novo para aplicar a versão nova." };
+}
+
+/** Reaplica o stash pelo SHA (nunca `stash pop` cego) e o tira da lista. */
+async function restaurar(sha: string): Promise<void> {
+  if ((await tryGit(REPO_ROOT, ...IDENTIDADE, "stash", "apply", sha)) === null) return; // fica guardado
+  const lista = (await tryGit(REPO_ROOT, "stash", "list", "--format=%H %gd")) ?? "";
+  const ref = lista.split("\n").find((l) => l.startsWith(sha))?.split(" ")[1];
+  if (ref) await tryGit(REPO_ROOT, "stash", "drop", ref);
 }
