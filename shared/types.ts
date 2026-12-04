@@ -323,6 +323,12 @@ export interface UpdateInfo {
   /** Quantos commits atrás do origin. */
   atras: number;
   checadoEm?: string;
+  /** Commit (curto) que o servidor em uso carregou ao subir. */
+  versao?: string;
+  /** A versão do disco é mais nova que a em uso: falta reabrir o InHouse. */
+  reabrir?: boolean;
+  /** Dá para reabrir pelo botão (sem fechar a janela do Terminal). */
+  reabreSozinho?: boolean;
 }
 
 // ---------- Preparação do computador (#/preparar, /api/setup/*) ----------

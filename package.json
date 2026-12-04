@@ -10,7 +10,7 @@
   "scripts": {
     "dev": "node scripts/dev.mjs dev",
     "dev:fake": "node scripts/dev.mjs fake",
-    "start": "tsx server/index.ts",
+    "start": "node scripts/iniciar.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "debug": "tsx server/debug/runJourneys.ts",

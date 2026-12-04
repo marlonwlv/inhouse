@@ -17,7 +17,8 @@ import { killBackgroundInstalls } from "./services/projects.js";
 import { stopAllPreviews } from "./services/preview.js";
 import { setPreviewInfo } from "./services/previewState.js";
 import { killInstallsDeEspaco } from "./services/worktrees.js";
-import { checarUpdate } from "./services/update.js";
+import { checarReabrir, checarUpdate } from "./services/update.js";
+import { REINICIAR, definirReabrir } from "./services/reinicio.js";
 import { iniciarSondagemRevisoes } from "./workflow/machine.js";
 import { backfillSeVazio } from "./eval/coleta.js";
 import { listProjects, listTasks, load } from "./store.js";
@@ -116,9 +117,9 @@ void verificarClaude();
 // Aviso de versão nova do próprio Inhouse: checa no boot e a cada 3h; avisa a UI
 // por SSE quando muda. Degrada em silêncio se não for clone git / estiver offline.
 let ultimoUpdateJson = "";
-async function verificarUpdate(): Promise<void> {
+async function verificarUpdate(soLocal = false): Promise<void> {
   try {
-    const u = await checarUpdate();
+    const u = soLocal ? await checarReabrir() : await checarUpdate();
     const j = JSON.stringify(u);
     if (j !== ultimoUpdateJson) {
       ultimoUpdateJson = j;
@@ -131,12 +132,15 @@ async function verificarUpdate(): Promise<void> {
 const updateTimer = setInterval(() => void verificarUpdate(), 3 * 60 * 60 * 1000);
 updateTimer.unref();
 void verificarUpdate();
+// A cada minuto, só local: a versão do disco mudou e falta reabrir? (pílula "Reabrir")
+const reabrirTimer = setInterval(() => void verificarUpdate(true), 60_000);
+reabrirTimer.unref();
 
 let encerrando = false;
-function shutdown(sinal: string): void {
+function shutdown(sinal: string, codigo = 0): void {
   if (encerrando) return;
   encerrando = true;
-  console.log(`\nEncerrando o Inhouse (${sinal})…`);
+  console.log(codigo === REINICIAR ? "\nFechando para reabrir com a versão nova…" : `\nEncerrando o Inhouse (${sinal})…`);
   // Derruba TODO processo-filho para não deixar órfãos a cada restart (era a causa
   // do acúmulo que sobrecarregava a máquina): previews, npm installs e as fases
   // Claude em curso (abort → o SDK mata o processo do CLI).
@@ -147,9 +151,13 @@ function shutdown(sinal: string): void {
   for (const t of listTasks()) if (t.status === "rodando") abortPhase(t.id);
   server.close();
   server6.close();
+  // SSE fica aberto para sempre: sem isto a porta só solta quando o navegador fecha.
+  server.closeAllConnections();
+  server6.closeAllConnections();
   // Respiro curto para o abort do SDK/preview terminar de matar os filhos antes do exit.
-  setTimeout(() => process.exit(0), 400);
+  setTimeout(() => process.exit(codigo), 400);
 }
+definirReabrir(() => shutdown("reabrir", REINICIAR));
 process.on("SIGINT", () => shutdown("SIGINT"));
 process.on("SIGTERM", () => shutdown("SIGTERM"));
 // Fechar a janela do terminal (SIGHUP no Mac/Linux; no Windows o Node traduz o
