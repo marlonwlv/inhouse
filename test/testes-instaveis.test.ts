@@ -584,6 +584,32 @@ describe("comparação da suíte inteira com a versão principal", () => {
     return c;
   };
 
+  it("monorepo pnpm com testes instáveis (caso Matheus, leapy): arquivos lidos pelo prefixo do pnpm -r → botão 'Seguir mesmo assim'", () => {
+    // Sem reconhecer o prefixo "apps/web test: ", o coletor não achava arquivo nenhum
+    // e a comparação nunca chegava ao caso "instável" do #27.
+    const rodada = (arqs: string[]) =>
+      [
+        ...arqs.map((a) => `apps/web test:  FAIL  |unit| tests/unit/${a}.test.tsx > X > y`),
+        "apps/web test: ⎯⎯⎯⎯⎯⎯ Unhandled Errors ⎯⎯⎯⎯⎯⎯",
+        "apps/web test: Vitest caught 1 unhandled error during the test run.",
+        "apps/web test: ⎯⎯⎯⎯⎯ Uncaught Exception ⎯⎯⎯⎯⎯",
+        "apps/web test: TypeError: toast.info is not a function",
+        `apps/web test: This error originated in "tests/unit/${arqs[0]}.test.tsx" test file. It doesn't mean the error was thrown inside the file itself, but while it was running.`,
+        "apps/web test: Failed",
+        " ERR_PNPM_RECURSIVE_RUN_FIRST_FAIL  @leapy/web@0.0.0 test: `pnpm test:unit && pnpm test:integration`",
+      ].join("\n") + "\n";
+    const tarefa = col("/t", rodada(["a", "b", "c", "d"]));
+    const base = col("/b", rodada(["c", "e", "f", "g", "h"]));
+    expect(tarefa.erroSolto).toBeNull();
+    expect(tarefa.falhas().map((f) => f.arquivo)).toEqual(["tests/unit/a.test.tsx", "tests/unit/b.test.tsx", "tests/unit/c.test.tsx", "tests/unit/d.test.tsx"]);
+    expect(compararComBase(tarefa, base, new Set(["apps/web/src/plano-recuperacao.tsx"]))).toMatchObject({
+      igual: false,
+      jaNaPrincipal: true,
+      instavel: true,
+      reaceitavel: false,
+    });
+  });
+
   it("compararComBase: igual, erro novo (dúvida), arquivo novo, teste mexido, pacote novo, erro solto só na tarefa", () => {
     const base = col("/b", " FAIL  src/a.test.ts\nError: banco indisponível\n");
     expect(compararComBase(col("/t", " FAIL  /t/src/a.test.ts\nError: banco indisponível\n"), base, new Set(["src/x.ts"]))).toEqual({ igual: true, jaNaPrincipal: true });
