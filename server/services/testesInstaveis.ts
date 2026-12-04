@@ -30,6 +30,11 @@ export const RESSALVA_INSTAVEIS =
 export const RESSALVA_JA_FALHAVA =
   "⚠ Alguns testes do projeto já falhavam na versão principal, do mesmo jeito, antes desta tarefa. A tarefa não mexeu neles.";
 
+/** Mensagem da tarefa parada quando os testes são instáveis e a principal também falha. */
+export const MSG_FALHA_INSTAVEL_NA_PRINCIPAL =
+  "Alguns testes de outras partes do app falharam, mas eles são instáveis: a cada rodada falha um grupo diferente, e a versão principal do projeto (sem a sua tarefa) também tem testes falhando. " +
+  "Os testes que a sua tarefa mexeu não estão entre os que falharam. Você pode clicar em \"Seguir mesmo assim\" (fica anotado na entrega para o time) ou pedir para o time consertar esses testes antes.";
+
 /** Passou porque a pessoa escolheu seguir com a falha que já existe na versão principal. */
 export const RESSALVA_ACEITA =
   "⚠ Você escolheu seguir mesmo assim: estes testes também falham na versão principal do projeto, sem a sua tarefa. Vale avisar o time para consertá-los.";
@@ -769,16 +774,30 @@ export function mudaAmbienteDosTestes(arquivo: string): boolean {
 export interface ComparacaoSuite {
   /** Mesma falha na principal: pode liberar sozinho (com ressalva). */
   igual: boolean;
-  /** A suíte também falha na principal, nos mesmos arquivos (a pessoa pode aceitar). */
+  /**
+   * A suíte também falha na principal e a tarefa não mexeu nos testes que falham:
+   * a pessoa pode aceitar ("Seguir mesmo assim"). Nunca libera sozinho.
+   */
   jaNaPrincipal: boolean;
+  /**
+   * Com jaNaPrincipal: os arquivos que falham não são os mesmos da principal
+   * (testes instáveis — cada rodada derruba um grupo diferente).
+   */
+  instavel?: boolean;
   /** Por que não é "igual" (para o log). */
   motivo?: string;
   /**
    * Erros que só aparecem com a tarefa (assinaturas; "§erro-solto" para erro fora
-   * de arquivo de teste). Guardados quando a pessoa aceita: um erro NOVO depois
-   * do aceite volta a bloquear.
+   * de arquivo de teste; "§arquivo:<pacote>::<arquivo>" para teste que só falhou
+   * com a tarefa). Guardados quando a pessoa aceita: um erro NOVO depois do
+   * aceite volta a bloquear.
    */
   errosSoNaTarefa?: string[];
+  /**
+   * false = a diferença não dá para descrever item a item (saída grande demais):
+   * um aceite anterior não vale para a próxima rodada (o botão volta a aparecer).
+   */
+  reaceitavel?: boolean;
 }
 
 /** Acima disso a falha da tarefa é diferente demais da principal para oferecer "seguir assim". */
@@ -787,27 +806,65 @@ export const MAX_ERROS_SO_NA_TAREFA = 50;
 /** Marca, em errosSoNaTarefa, o erro fora de arquivo de teste que só a tarefa tem. */
 export const ERRO_SOLTO_SO_NA_TAREFA = "§erro-solto";
 
+/** Marca, em errosSoNaTarefa, um arquivo de teste que falhou só com a tarefa. */
+export const PREFIXO_ARQUIVO_SO_NA_TAREFA = "§arquivo:";
+
+/** O arquivo que falha foi criado/alterado pela tarefa? (caminho do runner × caminho do git) */
+function foiTocado(arquivo: string, tocados: string[]): boolean {
+  return tocados.some((t) => t === arquivo || t.endsWith(`/${arquivo}`) || arquivo.endsWith(`/${t}`));
+}
+
+/** "pacote::arquivo" → "arquivo". */
+function arquivoDaChave(chave: string): string {
+  return chave.replace(/^[^:]*::/, "");
+}
+
 /** Função pura: compara a falha da tarefa com a da base (que também falhou). */
 export function compararComBase(tarefa: ColetorFalhas, base: ColetorFalhas, tocados: Set<string>): ComparacaoSuite {
-  const chavesBase = new Set(base.chaves());
-  const novas = tarefa.chaves().filter((k) => !chavesBase.has(k));
-  if (novas.length) {
-    return { igual: false, jaNaPrincipal: false, motivo: `com a tarefa falha um teste que passa na versão principal (${novas[0]!.replace(/^[^:]*::/, "")})` };
-  }
-  const tocadoQueFalha = tarefa.falhas().find((f) => [...tocados].some((t) => t === f.arquivo || t.endsWith(`/${f.arquivo}`) || f.arquivo.endsWith(`/${t}`)));
+  // Teste mexido pela tarefa que falha: é dela. Nunca vira "seguir mesmo assim".
+  const listaTocados = [...tocados];
+  const tocadoQueFalha = tarefa.falhas().find((f) => foiTocado(f.arquivo, listaTocados));
   if (tocadoQueFalha) {
     return { igual: false, jaNaPrincipal: false, motivo: `o teste ${tocadoQueFalha.arquivo} foi mexido pela tarefa e falha` };
   }
   const pacoteNovo = [...tarefa.pacotesFalhos].find((p) => !base.pacotesFalhos.has(p));
   if (pacoteNovo) return { igual: false, jaNaPrincipal: false, motivo: `o pacote ${pacoteNovo} falha só com a tarefa` };
+  const chavesTarefa = new Set(tarefa.chaves());
+  const chavesBase = new Set(base.chaves());
+  const novas = [...chavesTarefa].filter((k) => !chavesBase.has(k));
+  if (novas.length) {
+    // Testes instáveis: a principal também falha, mas num grupo DIFERENTE de
+    // arquivos — inclusive arquivos que passaram com a tarefa (a lista muda a
+    // cada rodada). Se a principal só falha num pedaço do que falha com a
+    // tarefa, é mais provável que a tarefa tenha quebrado algo: o Claude conserta.
+    const soNaBase = [...chavesBase].filter((k) => !chavesTarefa.has(k));
+    if (!soNaBase.length) {
+      return { igual: false, jaNaPrincipal: false, motivo: `com a tarefa falha um teste que passa na versão principal (${arquivoDaChave(novas[0]!)})` };
+    }
+    // Não dá para provar que é a mesma falha — então nunca libera sozinho, nem
+    // com aceite anterior (reaceitavel: false) —, mas a pessoa pode seguir assim.
+    const nomes = novas.map(arquivoDaChave);
+    const outros = soNaBase.map(arquivoDaChave);
+    return {
+      igual: false,
+      jaNaPrincipal: true,
+      instavel: true,
+      reaceitavel: false,
+      motivo:
+        `os testes que falham mudam de uma rodada para outra: só com a tarefa falharam ${nomes.slice(0, 5).join(", ")}${nomes.length > 5 ? ", …" : ""}; ` +
+        `só na versão principal falharam ${outros.slice(0, 5).join(", ")}${outros.length > 5 ? ", …" : ""}`,
+      errosSoNaTarefa: novas.map((k) => `${PREFIXO_ARQUIVO_SO_NA_TAREFA}${k}`),
+    };
+  }
   if (tarefa.assinaturasCheias || base.assinaturasCheias) {
-    return { igual: false, jaNaPrincipal: false, motivo: "saída grande demais para comparar os erros um a um" };
+    // Os mesmos arquivos falham nos dois lados; só não dá para comparar erro a erro.
+    return { igual: false, jaNaPrincipal: true, reaceitavel: false, motivo: "saída grande demais para comparar os erros um a um", errosSoNaTarefa: [] };
   }
   // Daqui para baixo os mesmos testes falham na principal; falta ter certeza de que é a MESMA falha.
   const errosSoNaTarefa = [...tarefa.assinaturas].filter((a) => !base.assinaturas.has(a));
   if (tarefa.erroSolto && !base.erroSolto) errosSoNaTarefa.push(ERRO_SOLTO_SO_NA_TAREFA);
   if (errosSoNaTarefa.length > MAX_ERROS_SO_NA_TAREFA) {
-    return { igual: false, jaNaPrincipal: false, motivo: `${errosSoNaTarefa.length} erros aparecem só com a tarefa` };
+    return { igual: false, jaNaPrincipal: true, reaceitavel: false, motivo: `${errosSoNaTarefa.length} erros aparecem só com a tarefa`, errosSoNaTarefa: [] };
   }
   if (errosSoNaTarefa.length) {
     const primeiro = errosSoNaTarefa[0]!;
@@ -867,6 +924,8 @@ export interface ResultadoComparacaoSuite {
   errosSoNaTarefa?: string[];
   /** Liberado porque a pessoa já tinha aceitado exatamente estes erros. */
   aceitoAntes?: boolean;
+  /** Ver ComparacaoSuite.instavel. */
+  instavel?: boolean;
 }
 
 export interface OpcoesSuite {
@@ -933,12 +992,19 @@ async function compararSuiteInterno(o: OpcoesSuite): Promise<ResultadoComparacao
       return naoSuite("os testes passam na versão principal e falham com a tarefa", { definitivo: true });
     }
     const c = compararComBase(o.coletor, coletorBase, tocados);
-    if (!c.igual && c.jaNaPrincipal && o.errosAceitos && (c.errosSoNaTarefa ?? []).every((e) => o.errosAceitos!.includes(e))) {
+    if (
+      !c.igual &&
+      c.jaNaPrincipal &&
+      c.reaceitavel !== false &&
+      o.errosAceitos?.length &&
+      (c.errosSoNaTarefa ?? []).every((e) => o.errosAceitos!.includes(e))
+    ) {
       return { aprovado: true, jaNaPrincipal: true, aceitoAntes: true, detalhe: `Os mesmos testes falham na versão principal; a diferença (${c.motivo}) já tinha sido aceita por você.` };
     }
     if (!c.igual) {
       return naoSuite(c.motivo ?? "a falha é diferente da versão principal", {
         jaNaPrincipal: c.jaNaPrincipal,
+        ...(c.instavel ? { instavel: true } : {}),
         ...(c.errosSoNaTarefa ? { errosSoNaTarefa: c.errosSoNaTarefa } : {}),
       });
     }

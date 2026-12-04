@@ -123,6 +123,14 @@ export interface GateResult {
    * tarefa. Viram `testesFalhaAceita` quando a pessoa segue mesmo assim.
    */
   errosSoNaTarefa?: string[];
+  /**
+   * Com falhaNaPrincipal: os testes que falham mudam de uma rodada para outra
+   * (instáveis) — a principal também falha, mas em outros arquivos. Muda só o
+   * texto mostrado; o botão "Seguir mesmo assim" é o mesmo.
+   */
+  testesInstaveis?: boolean;
+  /** Gate "Testes" reprovado: o que a reconferência/comparação com a principal concluiu (texto simples). */
+  comparacao?: string;
 }
 
 /** Porte da tarefa, julgado na espec (triagem): decide quais skills de plano rodam. */

@@ -22,7 +22,7 @@ import { GATE_FIX_SAFETY_ROUNDS } from "../config.js";
 import { isFakeModelActive } from "../debug/flag.js";
 import { broadcast } from "../events.js";
 import { duracaoLegivel, runGates } from "../services/gates.js";
-import { MARCA_SAIDA_ORIGINAL, RESSALVA_ACEITA } from "../services/testesInstaveis.js";
+import { MARCA_SAIDA_ORIGINAL, MSG_FALHA_INSTAVEL_NA_PRINCIPAL, RESSALVA_ACEITA } from "../services/testesInstaveis.js";
 import {
   adicionarHealthPath,
   aprenderReceita,
@@ -1254,7 +1254,7 @@ async function runVerificacoes(
     // mesmo assim (botão) ou pedir ao time para consertar a principal.
     if (falhas.every((g) => g.falhaNaPrincipal)) {
       patch(taskId, { step: "verificacoes" });
-      fail(taskId, MSG_FALHA_NA_PRINCIPAL);
+      fail(taskId, falhas.some((g) => g.testesInstaveis) ? MSG_FALHA_INSTAVEL_NA_PRINCIPAL : MSG_FALHA_NA_PRINCIPAL);
       return false;
     }
 
@@ -1276,16 +1276,30 @@ async function runVerificacoes(
       // A falha é da verificação (não da execução): volta o passo pra "verificacoes"
       // para o retry re-rodar só os gates, não a execução inteira.
       patch(taskId, { step: "verificacoes" });
-      fail(
-        taskId,
-        `O Claude tentou corrigir mas concluiu que não resolve sozinho${
-          conserto.motivo ? `: ${conserto.motivo}` : ""
-        }. Isso costuma pedir uma decisão sua — peça mudanças explicando o caminho, ou tente de novo.`,
-      );
+      fail(taskId, mensagemConsertoDesistiu(conserto.motivo, falhas));
       return false;
     }
     // conserto.desistiu === false → volta ao topo e re-roda os gates para confirmar.
   }
+}
+
+/**
+ * O Claude desistiu de consertar. Se os testes também falham na versão principal
+ * (botão "Seguir mesmo assim" na tela), diz isso; senão, conta o que a
+ * comparação com a principal concluiu — a pessoa vê que ela rodou e por que
+ * não deu para liberar.
+ */
+export function mensagemConsertoDesistiu(motivo: string | undefined, falhas: GateResult[]): string {
+  const base = `O Claude tentou corrigir mas concluiu que não resolve sozinho${motivo ? `: ${motivo}` : ""}.`;
+  const testes = falhas.find((g) => g.name === "Testes");
+  if (testes?.falhaNaPrincipal) {
+    const outras = falhas.filter((g) => g !== testes && !g.ok).map((g) => g.name);
+    return outras.length
+      ? `${base} Os testes que falharam também falham na versão principal, sem a sua tarefa ("Seguir mesmo assim" cuida só deles), mas ${outras.join(", ")} ${outras.length > 1 ? "também falharam" : "também falhou"} — peça mudanças explicando o caminho, ou tente de novo.`
+      : `${base} Os testes que falharam também falham na versão principal do projeto, sem a sua tarefa: você pode clicar em "Seguir mesmo assim" (fica anotado na entrega para o time), pedir mudanças ou tentar de novo.`;
+  }
+  const nota = testes?.comparacao ? ` ${testes.comparacao}` : "";
+  return `${base}${nota} Isso costuma pedir uma decisão sua — peça mudanças explicando o caminho, ou tente de novo.`;
 }
 
 /** "A verificação Testes não terminou dentro do limite de 30 minutos…" (só estouro de tempo). */
@@ -2325,6 +2339,8 @@ export async function applyAction(taskId: string, action: TaskAction): Promise<T
         ok: true,
         falhaNaPrincipal: undefined,
         errosSoNaTarefa: undefined,
+        testesInstaveis: undefined,
+        comparacao: undefined,
         ressalva: RESSALVA_ACEITA,
         output: [
           "A pessoa escolheu seguir mesmo assim: estes testes também falham na versão principal do projeto, sem as mudanças da tarefa.",

@@ -492,7 +492,16 @@ describe("comparação da suíte inteira com a versão principal", () => {
       jaNaPrincipal: true,
       errosSoNaTarefa: ["Error: outra coisa"],
     });
+    // Falha tudo o que falha na principal e mais um arquivo: provável regressão da tarefa → sem botão (o Claude conserta).
     expect(compararComBase(col("/t", " FAIL  src/a.test.ts\n FAIL  src/b.test.ts\n"), base, new Set())).toMatchObject({ igual: false, jaNaPrincipal: false });
+    // Testes instáveis: cada lado derruba arquivos que o outro não derrubou → só o botão (nunca sozinho).
+    expect(compararComBase(col("/t", " FAIL  src/b.test.ts\n"), base, new Set())).toMatchObject({
+      igual: false,
+      jaNaPrincipal: true,
+      instavel: true,
+      reaceitavel: false,
+      errosSoNaTarefa: ["§arquivo:::src/b.test.ts"],
+    });
     expect(compararComBase(col("/t", " FAIL  src/a.test.ts\n"), base, new Set(["apps/web/src/a.test.ts"]))).toMatchObject({ igual: false, jaNaPrincipal: false });
     expect(compararComBase(col("/t", " Failed:    web#test\n"), col("/b", "Error: x\n"), new Set())).toMatchObject({ igual: false, jaNaPrincipal: false });
     expect(compararComBase(col("/t", "⎯⎯ Unhandled Errors ⎯⎯\n"), col("/b", "Error: x\n"), new Set())).toMatchObject({
@@ -501,8 +510,30 @@ describe("comparação da suíte inteira com a versão principal", () => {
       errosSoNaTarefa: expect.arrayContaining(["§erro-solto"]),
     });
     const muitos = Array.from({ length: 60 }, (_, i) => `Error: novo ${i}`).join("\n");
-    expect(compararComBase(col("/t", ` FAIL  src/a.test.ts\n${muitos}\n`), base, new Set())).toMatchObject({ igual: false, jaNaPrincipal: false });
+    expect(compararComBase(col("/t", ` FAIL  src/a.test.ts\n${muitos}\n`), base, new Set())).toMatchObject({ igual: false, jaNaPrincipal: true, reaceitavel: false });
     expect(compararComBase(col("/t", "⎯⎯ Unhandled Errors ⎯⎯\n"), col("/b", "⎯⎯ Unhandled Errors ⎯⎯\n"), new Set())).toMatchObject({ igual: true });
+  });
+
+  it("compararComBase: testes instáveis (grupos diferentes a cada rodada, monorepo turbo) → botão; teste mexido pela tarefa → nunca", () => {
+    const base = col("/b", "web:test:  FAIL  src/exportar.test.tsx > menu\nweb:test:  FAIL  src/vagas.test.tsx\nweb:test: Error: timeout\n Failed:    web#test\n");
+    const tarefa = col(
+      "/t",
+      "web:test:  FAIL  src/secretaria.test.tsx\nweb:test:  FAIL  src/candidatos.test.tsx\nweb:test:  FAIL  src/coletas.test.tsx\nweb:test: Error: outro\n Failed:    web#test\n",
+    );
+    const c = compararComBase(tarefa, base, new Set(["apps/web/src/backoffice/aprendizes.tsx", "apps/web/src/backoffice/aprendizes.test.tsx"]));
+    expect(c).toMatchObject({ igual: false, jaNaPrincipal: true, instavel: true });
+    expect(c.errosSoNaTarefa).toEqual(["§arquivo:web::src/secretaria.test.tsx", "§arquivo:web::src/candidatos.test.tsx", "§arquivo:web::src/coletas.test.tsx"]);
+    expect(c.motivo).toContain("mudam de uma rodada para outra");
+    // Um dos que falham foi mexido pela tarefa: é dela, sem botão — mesmo com a principal falhando.
+    expect(
+      compararComBase(tarefa, base, new Set(["apps/web/src/coletas.test.tsx"])),
+    ).toMatchObject({ igual: false, jaNaPrincipal: false });
+    // Pacote que só falha com a tarefa: não vira "instável".
+    expect(
+      compararComBase(col("/t", "api:test:  FAIL  src/x.test.ts\n Failed:    api#test\n"), base, new Set()),
+    ).toMatchObject({ jaNaPrincipal: false, motivo: expect.stringContaining("api") });
+    // Mesmo teste mexido, e ele também falha na principal: continua sendo da tarefa.
+    expect(compararComBase(col("/t", " FAIL  src/a.test.ts\n"), col("/b", " FAIL  src/a.test.ts\n"), new Set(["src/a.test.ts"]))).toMatchObject({ jaNaPrincipal: false });
   });
 
   it("mudaAmbienteDosTestes: dependências, lockfiles, tsconfig, turbo e a config dos testes", () => {
@@ -574,6 +605,44 @@ describe("runGates + comparação com a versão principal (de verdade)", () => {
     expect(r!.ok).toBe(false);
     expect(r!.falhaNaPrincipal).toBeUndefined();
     expect(r!.output).toContain("passam na versão principal");
+  });
+
+  it("testes instáveis: cada rodada derruba arquivos diferentes (na principal também) → ✗ com botão; nunca libera sozinho", async () => {
+    // Contador fora do repositório: a 1ª rodada (tarefa) e a 2ª (principal) derrubam grupos diferentes.
+    const contador = join(mkdtempSync(join(tmpdir(), "inhouse-rodada-")), "n");
+    const grupos = [["exportar", "secretaria"], ["vagas", "candidatos"], ["coletas", "secretaria"], ["vagas", "exportar"]];
+    const flaky =
+      `const fs=require("fs"); const c=${JSON.stringify(contador)}; const n=fs.existsSync(c)?Number(fs.readFileSync(c,"utf8")):0; fs.writeFileSync(c,String(n+1));` +
+      `const g=${JSON.stringify(grupos)}[n%4]; for (const x of g) console.log(" FAIL  src/"+x+".test.ts > tela > carrega"); ` +
+      `console.log("⎯⎯ Unhandled Errors ⎯⎯"); console.error("Error: worker "+n+" interrompido"); process.exit(1);`;
+    const arquivos = {
+      "package.json": pkg,
+      "suite.cjs": flaky,
+      ...fakeVitest,
+      ...Object.fromEntries(["exportar", "secretaria", "vagas", "candidatos", "coletas", "aprendizes"].map((x) => [`src/${x}.test.ts`, "// teste\n"])),
+    };
+    const dir = repoComTarefa(arquivos, { "src/aprendizes.ts": "export const tag = 'plano de recuperação';" });
+    const [r] = await runGates("t-flaky", dir, { baseBranch: "main" });
+    expect(r).toMatchObject({ name: "Testes", ok: false, falhaNaPrincipal: true, testesInstaveis: true });
+    expect(r!.errosSoNaTarefa).toEqual(["§arquivo:::src/exportar.test.ts", "§arquivo:::src/secretaria.test.ts"]);
+    expect(r!.comparacao).toContain("mudam de uma rodada para outra");
+    expect(r!.output).toContain("versão principal");
+    // Aceito pela pessoa: rodada seguinte com arquivo novo (coletas) → botão de novo, não libera sozinho.
+    const [depois] = await runGates("t-flaky", dir, { baseBranch: "main", falhaAceita: r!.errosSoNaTarefa });
+    expect(depois).toMatchObject({ ok: false, falhaNaPrincipal: true });
+  });
+
+  it("testes instáveis, mas um dos que falham foi mexido pela tarefa → ✗ sem botão", async () => {
+    const contador = join(mkdtempSync(join(tmpdir(), "inhouse-rodada-")), "n");
+    const flaky =
+      `const fs=require("fs"); const c=${JSON.stringify(contador)}; const n=fs.existsSync(c)?Number(fs.readFileSync(c,"utf8")):0; fs.writeFileSync(c,String(n+1));` +
+      `console.log(" FAIL  src/"+(n%2?"vagas":"aprendizes")+".test.ts"); console.log("⎯⎯ Unhandled Errors ⎯⎯"); process.exit(1);`;
+    const arquivos = { "package.json": pkg, "suite.cjs": flaky, ...fakeVitest, "src/vagas.test.ts": "//\n", "src/aprendizes.test.ts": "//\n" };
+    const dir = repoComTarefa(arquivos, { "src/aprendizes.test.ts": "// mexido pela tarefa\n" });
+    const [r] = await runGates("t-flaky-tocado", dir, { baseBranch: "main" });
+    expect(r!.ok).toBe(false);
+    expect(r!.falhaNaPrincipal).toBeUndefined();
+    expect(r!.comparacao).toContain("aprendizes.test.ts");
   });
 
   it("a tarefa mexeu nas dependências/config → não compara e não oferece aceitar", async () => {
