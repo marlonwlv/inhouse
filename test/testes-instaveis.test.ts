@@ -102,6 +102,61 @@ describe("falhaDaLinha / extrairFalhas", () => {
     });
   });
 
+  it("pnpm -r (monorepo pnpm): tira o prefixo 'pasta script:' e guarda a pasta do pacote", () => {
+    // Formato real do pnpm 9 com 2+ pacotes (caso leapy-edtech/leapy, vitest com projects).
+    expect(falhaDaLinha("apps/web test:  FAIL  |unit| tests/unit/client/menu.test.tsx > Menu > abre")).toEqual({
+      arquivo: "tests/unit/client/menu.test.tsx",
+      pacote: "apps/web",
+    });
+    expect(falhaDaLinha("apps/web test:  ❯ |unit| tests/unit/b.test.tsx (3 tests | 1 failed) 20ms")).toEqual({
+      arquivo: "tests/unit/b.test.tsx",
+      pacote: "apps/web",
+    });
+    expect(falhaDaLinha("packages/core test:unit: \u001b[31m FAIL \u001b[39m src/x.test.ts")).toEqual({
+      arquivo: "src/x.test.ts",
+      pacote: "packages/core",
+    });
+    expect(falhaDaLinha("apps/web test:  ✓ |unit| tests/unit/c.test.tsx (2 tests) 5ms")).toBeNull();
+    // "apps/web test: Failed" marca o pacote que falhou (para bloquear falha sem arquivo).
+    expect([...coletorDe("apps/web test:  FAIL  |unit| tests/unit/a.test.tsx\napps/web test: Failed\n").pacotesFalhos]).toEqual(["apps/web"]);
+    expect([...coletorDe("packages/db test: Failed\n").pacotesFalhos]).toEqual(["packages/db"]);
+  });
+
+  it("Unhandled Errors com arquivo de origem: o arquivo entra na lista (não é erro solto)", () => {
+    // Trecho real (leapy apps/web, project unit com isolate:false, main 08e9ea4c), com o prefixo do pnpm -r.
+    const saida = [
+      "apps/web test:  FAIL  |unit| tests/unit/client-pulsos/send-lembrete.test.tsx > envia",
+      "apps/web test: ⎯⎯⎯⎯⎯⎯ Unhandled Errors ⎯⎯⎯⎯⎯⎯",
+      "apps/web test: Vitest caught 2 unhandled errors during the test run.",
+      "apps/web test: ⎯⎯⎯⎯⎯ Uncaught Exception ⎯⎯⎯⎯⎯",
+      "apps/web test: TypeError: toast.info is not a function",
+      'apps/web test: This error originated in "tests/unit/client-pulsos/send-lembrete.test.tsx" test file. It doesn\'t mean the error was thrown inside the file itself, but while it was running.',
+      "apps/web test: ⎯⎯⎯⎯ Unhandled Rejection ⎯⎯⎯⎯⎯",
+      "apps/web test: TypeError: Cannot read properties of undefined (reading 'filter')",
+      'apps/web test: This error originated in "tests/unit/client/client-shell.regression-1.test.tsx" test file. It doesn\'t mean the error was thrown inside the file itself, but while it was running.',
+      "apps/web test: Failed",
+    ].join("\n");
+    const c = coletorDe(saida);
+    expect(c.erroSolto).toBeNull();
+    expect(c.falhas()).toEqual([
+      { arquivo: "tests/unit/client-pulsos/send-lembrete.test.tsx", pacote: "apps/web" },
+      { arquivo: "tests/unit/client/client-shell.regression-1.test.tsx", pacote: "apps/web" },
+    ]);
+  });
+
+  it("Unhandled Errors sem origem (ou com menos origens que erros) continua erro solto", () => {
+    expect(coletorDe("⎯⎯ Unhandled Errors ⎯⎯\nVitest caught 1 unhandled error during the test run.\n⎯⎯ Unhandled Rejection ⎯⎯\nError: x\n").erroSolto).toContain("Unhandled");
+    const parcial = [
+      "⎯⎯ Unhandled Errors ⎯⎯",
+      "Vitest caught 2 unhandled errors during the test run.",
+      "⎯⎯ Uncaught Exception ⎯⎯",
+      'This error originated in "src/a.test.ts" test file.',
+      "⎯⎯ Uncaught Exception ⎯⎯",
+      "Error: sem origem",
+    ].join("\n");
+    expect(coletorDe(parcial).erroSolto).toContain("Unhandled");
+  });
+
   it("caminhos do Windows (relativo com \\ e absoluto com letra de unidade)", () => {
     expect(falhaDaLinha(" FAIL  src\\app\\page.test.tsx > Home")).toEqual({ arquivo: "src/app/page.test.tsx" });
     expect(falhaDaLinha(" FAIL  C:\\Users\\ana\\proj\\src\\a.test.ts")).toEqual({ arquivo: "C:/Users/ana/proj/src/a.test.ts" });
@@ -158,6 +213,28 @@ describe("resolverAlvo", () => {
       extras: ["--config", "vitest.unit.config.ts"],
     });
     expect(argsIsolado(alvo!)).toEqual(["run", "--config", "vitest.unit.config.ts", "src/app/page.test.tsx"]);
+  });
+
+  it("monorepo pnpm: acha o pacote pela pasta do prefixo do pnpm -r", () => {
+    const dir = fixture({
+      "package.json": JSON.stringify({ name: "raiz", scripts: { test: "pnpm -r --if-present test" } }),
+      "apps/web/package.json": JSON.stringify({
+        name: "@leapy/web",
+        scripts: { "test:unit": "node scripts/test-unit.mjs", "test:integration": "vitest run --project integration --isolate" },
+      }),
+      "apps/web/tests/unit/a.test.tsx": "",
+      "packages/core/package.json": JSON.stringify({ name: "@leapy/core", scripts: { test: "vitest run" } }),
+      "packages/core/tests/unit/a.test.tsx": "",
+      "apps/web/node_modules/vitest/package.json": JSON.stringify({ name: "vitest", bin: { vitest: "vitest.mjs" } }),
+      "apps/web/node_modules/vitest/vitest.mjs": "",
+    });
+    const alvo = resolverAlvo(dir, { arquivo: "tests/unit/a.test.tsx", pacote: "apps/web" }, listarPacotes(dir));
+    expect(alvo).toMatchObject({
+      dirPacote: join(dir, "apps/web"),
+      relWorktree: "apps/web/tests/unit/a.test.tsx",
+      runner: "vitest",
+      extras: [],
+    });
   });
 
   it("caminho com \\ (Windows) e caminho absoluto dentro do projeto", () => {
@@ -399,6 +476,7 @@ describe("reconferirFalhas (regra de decisão)", () => {
       `${saida}ERROR: Coverage for lines (70%) does not meet global threshold (80%)\n`,
       `${saida}FAIL tests/checkout.js\n`,
       `web:test: FAIL  src/a.test.ts\n Failed:    web#test, api#test\n`,
+      `${saida}packages/db test: Failed\n`, // pnpm -r: pacote falhou sem apontar arquivo
       Array.from({ length: MAX_ARQUIVOS_ISOLADOS + 1 }, (_, i) => ` FAIL  src/t${i}.test.ts`).join("\n"),
     ];
     for (const texto of casos) {
@@ -440,6 +518,28 @@ describe("runGates + reconferência (de verdade, sem mocks de processo)", () => 
     expect(r!.ressalva).toBeUndefined();
     expect(r!.output).toContain("oscila");
     expect(r!.output).toContain("mexido pela tarefa");
+  });
+
+  it("monorepo pnpm (pnpm -r com prefixo 'apps/web test:') → Testes ok com ressalva", async () => {
+    // Reproduz o caso real: a saída vem prefixada pelo pnpm -r e o vitest marca o project (|unit|).
+    const suitePnpm =
+      'console.log("apps/web test:  FAIL  |unit| tests/unit/menu.test.tsx > Menu > abre");' +
+      'console.log("apps/web test: Failed");' +
+      'console.log("ERR_PNPM_RECURSIVE_RUN_FIRST_FAIL"); process.exit(1);';
+    const dir = repoComTarefa(
+      {
+        "package.json": JSON.stringify({ name: "raiz", version: "1.0.0", scripts: { test: "node suite.cjs" } }),
+        "suite.cjs": suitePnpm,
+        "apps/web/package.json": JSON.stringify({ name: "@leapy/web", scripts: { "test:integration": "vitest run --isolate" } }),
+        "apps/web/tests/unit/menu.test.tsx": "",
+        "apps/web/node_modules/vitest/package.json": JSON.stringify({ name: "vitest", bin: { vitest: "vitest.mjs" } }),
+        "apps/web/node_modules/vitest/vitest.mjs": "process.exit(0)\n",
+      },
+      { "apps/web/src/calculadora.ts": "" },
+    );
+    const [r] = await runGates("t-pnpm", dir, { baseBranch: "main" });
+    expect(r).toMatchObject({ name: "Testes", ok: true, ressalva: RESSALVA_INSTAVEIS });
+    expect(r!.output).toContain("apps/web/tests/unit/menu.test.tsx");
   });
 
   it("falha sem arquivo identificável → comportamento antigo (✗)", async () => {
