@@ -648,7 +648,7 @@ async function runVerificacaoLeve(
 
   sistema(taskId, "Conferindo a mudança (verificação rápida, sem derrubar o preview)…");
   patch(taskId, { step: "verificacoes", status: "rodando", error: undefined });
-  const results = await runGates(taskId, task.worktreePath, { pastaPrincipal: project?.path });
+  const results = await runGates(taskId, task.worktreePath, { pastaPrincipal: project?.path, baseBranch: project?.defaultBranch, cancelado: () => cancelada(taskId) });
   if (cancelada(taskId)) return false;
   const anteriores = (store.getTask(taskId)?.gates ?? []).filter((g) => !results.some((r) => r.name === g.name));
   patch(taskId, { gates: [...results, ...anteriores] });
@@ -1180,8 +1180,11 @@ async function runVerificacoes(
     sistema(taskId, round === 0 ? "Rodando as verificações automáticas…" : "Reconferindo as verificações após a correção…");
 
     // 1) Gates do projeto — sempre re-rodam (rede de segurança barata).
+    const projeto = store.getProject(task.projectId);
     const results = await runGates(taskId, task.worktreePath, {
-      pastaPrincipal: store.getProject(task.projectId)?.path,
+      pastaPrincipal: projeto?.path,
+      baseBranch: projeto?.defaultBranch,
+      cancelado: () => cancelada(taskId),
     });
     if (cancelada(taskId)) return false;
     // Preserva os skill-gates já aprovados na visão da tarefa (a UI segue mostrando-os).
@@ -1498,7 +1501,7 @@ async function finalizarAjustesRevisao(taskId: string, voltarPara: Step): Promis
   const project = task ? store.getProject(task.projectId) : undefined;
   if (!task || !project || cancelada(taskId)) return false;
 
-  const results = await runGates(taskId, task.worktreePath, { pastaPrincipal: project.path });
+  const results = await runGates(taskId, task.worktreePath, { pastaPrincipal: project.path, baseBranch: project.defaultBranch, cancelado: () => cancelada(taskId) });
   if (cancelada(taskId)) return false;
   const anteriores = (store.getTask(taskId)?.gates ?? []).filter((g) => !results.some((r) => r.name === g.name));
   patch(taskId, { gates: [...results, ...anteriores] });
