@@ -21,7 +21,15 @@ no fallback "não deu para identificar quais arquivos de teste falharam" — rep
 - Reconhece o prefixo do `pnpm -r` (`<pasta/do/pacote> <script>: `, pasta com "/" ou "."), guarda a pasta
   como pacote da falha e localiza o pacote também pela pasta relativa (além do nome, usado pelo turbo).
 - `apps/web test: Failed` marca o pacote como falho: pacote que falhou sem apontar arquivo continua bloqueando.
+- "Unhandled Errors" do vitest com `This error originated in "<arquivo>" test file` (todos os erros com origem)
+  viram arquivos a reconferir sozinhos; erro sem origem continua bloqueando. No leapy a rodada `unit` local
+  trouxe 11 arquivos falhos + 4 erros não tratados, todos com origem.
 - O resto da regra (rodar sozinho, base, tocados pela tarefa, limites) não muda.
+
+## QA real
+Saída real do `vitest run --project unit` na main do leapy (08e9ea4c, 11 arquivos falhos, 4 Unhandled Errors),
+prefixada como o `pnpm -r` faz, passada ao `reconferirFalhas` com o worktree real: os 11 passaram sozinhos →
+aprovado com ressalva em 82 s. Antes da correção: 0 arquivos identificados → reprovado.
 
 ## Testes
 `test/testes-instaveis.test.ts`: extração com prefixo pnpm (FAIL, ❯, ANSI, `|unit|`), resolução do pacote pela
